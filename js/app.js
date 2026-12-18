@@ -1,0 +1,460 @@
+import {
+  POIDS_SAC_KG,
+  bilanSaisons,
+  calculerPeriodes,
+  estDateValide,
+  estimationEnCours,
+  jourLocal,
+  kgParDjuMoyen,
+  kgParJourMoyen,
+  pointsNuage,
+  regressionLineaire,
+  saisonDe,
+} from './calc.js';
+import { completerMeteo } from './meteo.js';
+import { dessinerChronologie, dessinerNuage, esc } from './charts.js';
+import { fmt, fmtDate, fmtDateCourte } from './format.js';
+
+const VERSION = '1.0.0';
+const CLE_REMPLISSAGES = 'suivi-pellets:remplissages';
+const CLE_METEO = 'suivi-pellets:meteo';
+
+const $ = (id) => document.getElementById(id);
+
+// --- Stockage -------------------------------------------------------------
+
+function lire(cle, defaut) {
+  try {
+    const brut = localStorage.getItem(cle);
+    return brut ? JSON.parse(brut) : defaut;
+  } catch {
+    return defaut;
+  }
+}
+
+function ecrire(cle, valeur) {
+  localStorage.setItem(cle, JSON.stringify(valeur));
+}
+
+const etat = {
+  remplissages: lire(CLE_REMPLISSAGES, []),
+  meteo: lire(CLE_METEO, {}),
+  enEdition: null, // id du remplissage modifié
+  meteoEnCours: false,
+  erreurMeteo: null,
+};
+
+function sauverRemplissages() {
+  ecrire(CLE_REMPLISSAGES, etat.remplissages);
+}
+
+function nouvelId() {
+  return crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+// --- Validation -----------------------------------------------------------
+
+/** Renvoie un message d'erreur, ou null si la saisie est valable. */
+export function verifierSaisie(remplissages, { date, sacs, id }, aujourdhui) {
+  if (!estDateValide(date)) return 'Indique une date.';
+  if (date > aujourdhui) return 'La date ne peut pas être dans le futur.';
+  if (!Number.isFinite(sacs) || sacs <= 0) return 'Indique un nombre de sacs supérieur à zéro.';
+  if (sacs > 100) return 'Plus de 100 sacs d\u2019un coup ? Vérifie le nombre.';
+  if (Math.round(sacs * 2) !== sacs * 2) return 'Le nombre de sacs se compte par demi-sac.';
+  const doublon = remplissages.find((r) => r.date === date && r.id !== id);
+  if (doublon) return `Il y a déjà un remplissage le ${fmtDate(date)} : modifie-le plutôt.`;
+  return null;
+}
+
+// --- Formulaire -----------------------------------------------------------
+
+function afficherMessage(texte, type = '') {
+  const m = $('message');
+  m.textContent = texte;
+  m.className = `message ${type}`;
+}
+
+function majAideKg() {
+  const sacs = Number($('sacs').value);
+  $('aide-kg').textContent = sacs > 0 ? `soit ${fmt(sacs * POIDS_SAC_KG, 1)} kg` : '';
+}
+
+function reinitialiserFormulaire() {
+  etat.enEdition = null;
+  $('titre-saisie').textContent = 'Nouveau remplissage';
+  $('bouton-enregistrer').textContent = 'Enregistrer';
+  $('bouton-annuler').hidden = true;
+  $('bouton-supprimer').hidden = true;
+  $('date').value = jourLocal();
+  const dernier = [...etat.remplissages].sort((a, b) => b.date.localeCompare(a.date))[0];
+  $('sacs').value = dernier ? dernier.sacs : '';
+  majAideKg();
+}
+
+function commencerEdition(id) {
+  const r = etat.remplissages.find((x) => x.id === id);
+  if (!r) return;
+  etat.enEdition = id;
+  $('titre-saisie').textContent = `Modifier le remplissage du ${fmtDate(r.date)}`;
+  $('bouton-enregistrer').textContent = 'Mettre à jour';
+  $('bouton-annuler').hidden = false;
+  $('bouton-supprimer').hidden = false;
+  $('date').value = r.date;
+  $('sacs').value = r.sacs;
+  majAideKg();
+  afficherMessage('');
+  $('titre-saisie').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  $('sacs').focus({ preventScroll: true });
+}
+
+function supprimer(id) {
+  const r = etat.remplissages.find((x) => x.id === id);
+  if (!r) return;
+  const ok = confirm(`Supprimer le remplissage du ${fmtDate(r.date)} (${fmt(r.sacs, 1)} sacs) ?`);
+  if (!ok) return;
+  etat.remplissages = etat.remplissages.filter((x) => x.id !== id);
+  sauverRemplissages();
+  reinitialiserFormulaire();
+  afficherMessage('Remplissage supprimé.', 'succes');
+  rendre();
+}
+
+function enregistrer(ev) {
+  ev.preventDefault();
+  const saisie = {
+    id: etat.enEdition,
+    date: $('date').value,
+    sacs: Number(String($('sacs').value).replace(',', '.')),
+  };
+  const erreur = verifierSaisie(etat.remplissages, saisie, jourLocal());
+  if (erreur) {
+    afficherMessage(erreur, 'erreur');
+    return;
+  }
+  if (etat.enEdition) {
+    etat.remplissages = etat.remplissages.map((r) =>
+      r.id === etat.enEdition ? { ...r, date: saisie.date, sacs: saisie.sacs } : r,
+    );
+    afficherMessage('Remplissage mis à jour.', 'succes');
+  } else {
+    etat.remplissages.push({ id: nouvelId(), date: saisie.date, sacs: saisie.sacs });
+    const n = etat.remplissages.length;
+    afficherMessage(
+      n === 1
+        ? 'Point de départ enregistré. La consommation apparaîtra au prochain remplissage.'
+        : `${fmt(saisie.sacs, 1)} sacs enregistrés le ${fmtDate(saisie.date)}.`,
+      'succes',
+    );
+  }
+  sauverRemplissages();
+  reinitialiserFormulaire();
+  rendre();
+  actualiserMeteo();
+}
+
+// --- Météo ----------------------------------------------------------------
+
+async function actualiserMeteo({ manuel = false } = {}) {
+  if (etat.meteoEnCours || !etat.remplissages.length) {
+    majEtatMeteo();
+    return;
+  }
+  if (!navigator.onLine) {
+    etat.erreurMeteo = 'Hors ligne : la météo sera complétée à la prochaine connexion.';
+    majEtatMeteo();
+    return;
+  }
+  etat.meteoEnCours = true;
+  etat.erreurMeteo = null;
+  majEtatMeteo();
+  const premier = etat.remplissages.reduce((min, r) => (r.date < min ? r.date : min), etat.remplissages[0].date);
+  const aujourdhui = jourLocal();
+  const { cache, ajouts, erreurs } = await completerMeteo(etat.meteo, premier, aujourdhui, aujourdhui);
+  etat.meteoEnCours = false;
+  etat.meteo = cache;
+  if (ajouts) ecrire(CLE_METEO, cache);
+  etat.erreurMeteo = erreurs.length ? `Météo incomplète : ${erreurs.join(' ; ')}` : null;
+  if (ajouts || manuel) rendre();
+  else majEtatMeteo();
+}
+
+function majEtatMeteo() {
+  const el = $('etat-meteo');
+  const jours = Object.keys(etat.meteo).sort();
+  if (etat.meteoEnCours) {
+    el.textContent = 'Récupération de la météo…';
+  } else if (etat.erreurMeteo) {
+    el.textContent = etat.erreurMeteo;
+  } else if (jours.length) {
+    el.textContent = `Météo de Neuilly-Crimolois connue jusqu'au ${fmtDate(jours[jours.length - 1])}.`;
+  } else {
+    el.textContent = 'La météo sera récupérée dès le premier remplissage.';
+  }
+  $('bouton-meteo').disabled = etat.meteoEnCours || !etat.remplissages.length;
+}
+
+// --- Rendu ----------------------------------------------------------------
+
+function tuile(libelle, valeur, unite, detail) {
+  return `<div class="tuile"><div class="libelle">${libelle}</div><div class="valeur">${valeur} <span class="unite">${unite}</span></div>${
+    detail ? `<div class="detail">${detail}</div>` : ''
+  }</div>`;
+}
+
+function pluriel(n, mot) {
+  return `${fmt(n, 1)} ${mot}${n >= 2 ? 's' : ''}`;
+}
+
+function rendreEnCours(periodes, aujourdhui) {
+  const est = estimationEnCours(periodes, etat.meteo, aujourdhui);
+  const bloc = $('en-cours');
+  if (!est || periodes.length < 2) {
+    bloc.hidden = !est;
+    if (est) {
+      $('en-cours-contenu').innerHTML = `<p>Point de départ le ${fmtDate(est.depuis)}, il y a ${pluriel(est.jours, 'jour')}. Au prochain plein, note le nombre de sacs versés : la consommation apparaîtra.</p>`;
+    }
+    return;
+  }
+  bloc.hidden = false;
+  if (est.jours === 0) {
+    $('en-cours-contenu').innerHTML = `<p>Plein fait aujourd\u2019hui (${fmtDate(est.depuis)}).</p>`;
+    return;
+  }
+  let html = '';
+  if (est.kg !== null) {
+    html += `<p class="estimation">Environ <strong>${fmt(est.sacs, 1)} sacs</strong> brûlés <span class="discret">(${fmt(est.kg)} kg)</span></p>`;
+  }
+  const details = [`${pluriel(est.jours, 'jour')} depuis le ${fmtDate(est.depuis)}`];
+  if (est.tMoy !== null) details.push(`${fmt(est.tMoy, 1)} °C en moyenne`);
+  if (est.dju !== null) details.push(`${fmt(est.dju)} DJU`);
+  html += `<p class="aide">${details.join(' · ')}</p>`;
+  if (est.methode === 'dju') html += '<p class="aide">Estimation : DJU écoulés jusqu\u2019à hier × ton kg/DJU moyen.</p>';
+  if (est.methode === 'jours') html += '<p class="aide">Estimation sans météo : jours écoulés × ta consommation moyenne par jour.</p>';
+  $('en-cours-contenu').innerHTML = html;
+}
+
+function rendreTuiles(periodes, aujourdhui) {
+  const conso = periodes.filter((p) => !p.depart);
+  const el = $('tuiles');
+  el.hidden = !conso.length;
+  if (!conso.length) return;
+  const kgj = kgParJourMoyen(periodes);
+  const kgdju = kgParDjuMoyen(periodes);
+  const saisons = bilanSaisons(periodes);
+  const courante = saisons.find((s) => s.saison === saisonDe(aujourdhui));
+  el.innerHTML =
+    tuile('Consommation moyenne', fmt(kgj, 1), 'kg/jour', `soit ${fmt((kgj * 7) / POIDS_SAC_KG, 1)} sacs par semaine`) +
+    tuile(
+      'Par degré-jour',
+      kgdju === null ? '—' : fmt(kgdju, 2),
+      'kg/DJU',
+      kgdju === null ? 'en attente de la météo' : 'consommation corrigée de la météo',
+    ) +
+    tuile(
+      `Saison ${saisonDe(aujourdhui)}`,
+      courante ? fmt(courante.sacs, 1) : '0',
+      'sacs',
+      courante ? `${fmt(courante.kg)} kg sur ${pluriel(courante.remplissages, 'remplissage')}` : 'aucun remplissage cette saison',
+    );
+}
+
+function celluleNum(v, dec, partiel = false) {
+  return `<td class="num${v === null ? ' discret' : ''}">${partiel && v !== null ? '≈ ' : ''}${fmt(v, dec)}</td>`;
+}
+
+function rendreTableau(periodes) {
+  $('bloc-periodes').hidden = !periodes.length;
+  const lignes = [...periodes].reverse().map((p) => {
+    const date = `<td><button type="button" class="lien" data-modifier="${esc(p.id)}" aria-label="Modifier le remplissage du ${fmtDate(p.date)}">${fmtDateCourte(p.date)}</button></td>`;
+    if (p.depart) {
+      return `<tr>${date}<td class="num">${fmt(p.sacs, 1)}</td><td colspan="5" class="discret">point de départ</td></tr>`;
+    }
+    return `<tr>${date}<td class="num">${fmt(p.sacs, 1)}</td><td class="num">${p.jours}</td>${celluleNum(p.kgParJour, 1)}${celluleNum(
+      p.tMoy,
+      1,
+    )}${celluleNum(p.dju, 0, p.partiel)}${celluleNum(p.kgParDju, 2)}</tr>`;
+  });
+  $('corps-periodes').innerHTML = lignes.join('');
+}
+
+function rendreSaisons(periodes) {
+  const saisons = bilanSaisons(periodes);
+  $('bloc-saisons').hidden = !saisons.length;
+  $('corps-saisons').innerHTML = saisons
+    .map(
+      (s) =>
+        `<tr><td>${s.saison}</td><td class="num">${fmt(s.sacs, 1)}</td><td class="num">${fmt(s.kg)}</td>${celluleNum(s.kgParJour, 1)}${celluleNum(
+          s.tMoy,
+          1,
+        )}${celluleNum(s.dju, 0)}${celluleNum(s.kgParDju, 2)}</tr>`,
+    )
+    .join('');
+}
+
+function rendreGraphiques(periodes, aujourdhui) {
+  const conso = periodes.filter((p) => !p.depart);
+  $('bloc-chrono').hidden = !conso.length;
+  if (conso.length) dessinerChronologie($('chrono'), { periodes, meteo: etat.meteo, aujourdhui });
+
+  const points = pointsNuage(periodes);
+  $('bloc-nuage').hidden = !conso.length;
+  if (!conso.length) return;
+  const reg = regressionLineaire(points.map(({ x, y }) => ({ x, y })));
+  dessinerNuage($('nuage'), { points, regression: reg });
+  const legende = $('legende-nuage');
+  if (!points.length) {
+    legende.textContent = 'Les points apparaîtront dès que la météo des périodes sera connue.';
+  } else if (!reg || reg.n < 3) {
+    legende.textContent = `${pluriel(points.length, 'période')} pour l'instant : la tendance apparaîtra à partir de 3.`;
+  } else {
+    const parDegre = -reg.pente;
+    const sens =
+      parDegre > 0
+        ? `chaque degré de moins coûte environ <strong>${fmt(parDegre, 2)} kg/jour</strong> de plus`
+        : 'la consommation ne suit pas (encore) la température';
+    legende.innerHTML = `Tendance (pointillés) : ${sens}. Fiabilité de la droite : r² = ${fmt(reg.r2, 2)} sur ${reg.n} périodes (1 = parfait).`;
+  }
+}
+
+function rendre() {
+  const aujourdhui = jourLocal();
+  const periodes = calculerPeriodes(etat.remplissages, etat.meteo);
+  $('vide').hidden = periodes.length > 0;
+  rendreEnCours(periodes, aujourdhui);
+  rendreTuiles(periodes, aujourdhui);
+  rendreTableau(periodes);
+  rendreSaisons(periodes);
+  rendreGraphiques(periodes, aujourdhui);
+  majEtatMeteo();
+}
+
+// --- Sauvegarde / restauration ---------------------------------------------
+
+function telecharger(nom, contenu, type) {
+  const url = URL.createObjectURL(new Blob([contenu], { type }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = nom;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function exporterJson() {
+  const donnees = {
+    application: 'suivi-pellets',
+    version: 1,
+    exporteLe: new Date().toISOString(),
+    remplissages: [...etat.remplissages].sort((a, b) => a.date.localeCompare(b.date)),
+  };
+  telecharger(`suivi-pellets-${jourLocal()}.json`, JSON.stringify(donnees, null, 2), 'application/json');
+}
+
+function exporterCsv() {
+  const periodes = calculerPeriodes(etat.remplissages, etat.meteo);
+  const num = (v, d) => (v === null || v === undefined ? '' : v.toFixed(d).replace('.', ','));
+  const lignes = [['date', 'sacs', 'kg', 'debut_periode', 'jours', 'kg_par_jour', 't_moy_C', 'dju', 'kg_par_dju'].join(';')];
+  for (const p of periodes) {
+    lignes.push(
+      [p.date, num(p.sacs, 1), num(p.sacs * POIDS_SAC_KG, 1), p.debut ?? '', p.jours ?? '', num(p.kgParJour ?? null, 2), num(p.tMoy ?? null, 1), num(p.dju ?? null, 1), num(p.kgParDju ?? null, 3)].join(';'),
+    );
+  }
+  telecharger(`suivi-pellets-${jourLocal()}.csv`, `\ufeff${lignes.join('\r\n')}\r\n`, 'text/csv;charset=utf-8');
+}
+
+/** Lit une sauvegarde ; lève une erreur lisible si le fichier ne convient pas. */
+export function lireSauvegarde(texte) {
+  let json;
+  try {
+    json = JSON.parse(texte);
+  } catch {
+    throw new Error('Ce fichier n\u2019est pas une sauvegarde valable (JSON illisible).');
+  }
+  const liste = Array.isArray(json) ? json : json?.remplissages;
+  if (!Array.isArray(liste)) throw new Error('Aucun remplissage trouvé dans ce fichier.');
+  const parDate = new Map();
+  for (const r of liste) {
+    const sacs = Number(r?.sacs);
+    if (!estDateValide(r?.date) || !Number.isFinite(sacs) || sacs <= 0) {
+      throw new Error(`Ligne invalide dans la sauvegarde : ${JSON.stringify(r)}`);
+    }
+    const existant = parDate.get(r.date);
+    if (existant) existant.sacs += sacs;
+    else parDate.set(r.date, { id: typeof r.id === 'string' && r.id ? r.id : nouvelId(), date: r.date, sacs });
+  }
+  return [...parDate.values()];
+}
+
+async function importer(fichier) {
+  try {
+    const liste = lireSauvegarde(await fichier.text());
+    const ok = confirm(
+      `Remplacer tes ${etat.remplissages.length} remplissage(s) actuels par les ${liste.length} de la sauvegarde ?`,
+    );
+    if (!ok) return;
+    etat.remplissages = liste;
+    sauverRemplissages();
+    reinitialiserFormulaire();
+    afficherMessage(`${liste.length} remplissage(s) restauré(s).`, 'succes');
+    rendre();
+    actualiserMeteo();
+  } catch (e) {
+    afficherMessage(e.message, 'erreur');
+  }
+}
+
+// --- Démarrage ------------------------------------------------------------
+
+function demarrer() {
+  $('version').textContent = `Version ${VERSION}.`;
+  $('date').max = jourLocal();
+  reinitialiserFormulaire();
+
+  $('formulaire').addEventListener('submit', enregistrer);
+  $('bouton-annuler').addEventListener('click', () => {
+    reinitialiserFormulaire();
+    afficherMessage('');
+  });
+  $('sacs').addEventListener('input', majAideKg);
+  document.querySelectorAll('[data-delta]').forEach((b) =>
+    b.addEventListener('click', () => {
+      const v = Number($('sacs').value) || 0;
+      $('sacs').value = Math.max(1, v + Number(b.dataset.delta));
+      majAideKg();
+    }),
+  );
+  $('corps-periodes').addEventListener('click', (ev) => {
+    const b = ev.target.closest('button');
+    if (b?.dataset.modifier) commencerEdition(b.dataset.modifier);
+  });
+  $('bouton-supprimer').addEventListener('click', () => supprimer(etat.enEdition));
+  $('bouton-meteo').addEventListener('click', () => actualiserMeteo({ manuel: true }));
+  $('bouton-export-json').addEventListener('click', exporterJson);
+  $('bouton-export-csv').addEventListener('click', exporterCsv);
+  $('bouton-import').addEventListener('click', () => $('fichier-import').click());
+  $('fichier-import').addEventListener('change', (ev) => {
+    const f = ev.target.files?.[0];
+    if (f) importer(f);
+    ev.target.value = '';
+  });
+  window.addEventListener('online', () => actualiserMeteo());
+
+  let attente;
+  let largeur = window.innerWidth;
+  window.addEventListener('resize', () => {
+    if (window.innerWidth === largeur) return; // ignore la barre d'adresse mobile qui se replie
+    largeur = window.innerWidth;
+    clearTimeout(attente);
+    attente = setTimeout(rendre, 150);
+  });
+
+  rendre();
+  actualiserMeteo();
+
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
+}
+
+if (typeof document !== 'undefined') demarrer();

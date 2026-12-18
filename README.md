@@ -1,0 +1,57 @@
+# Suivi pellets
+
+Une petite application web pour suivre la consommation de pellets d'une chaudière, à chaque
+remplissage de la cuve, et la mettre en regard de la météo de **Neuilly-Crimolois**.
+
+## Le principe
+
+La cuve est remplie **à ras** à chaque fois : les sacs (de 15 kg) versés à un remplissage
+correspondent donc exactement à ce qui a brûlé depuis le remplissage précédent. Le tout premier
+remplissage saisi sert de point de départ.
+
+Pour chaque période entre deux remplissages, l'application calcule :
+
+| Mesure | Calcul |
+|---|---|
+| **kg/jour** | sacs × 15 kg ÷ nombre de jours |
+| **T moy** | moyenne de (min + max) / 2 de chaque jour, d'après [Open-Meteo](https://open-meteo.com/) |
+| **DJU** | somme, jour par jour, de 18 °C − T moyenne (0 s'il fait plus de 18 °C) |
+| **kg/DJU** | consommation corrigée de la météo : comparable d'un hiver à l'autre |
+
+Elle affiche aussi :
+
+- une **estimation de ce qui a brûlé depuis le dernier plein** (DJU écoulés × kg/DJU moyen) ;
+- une **chronologie** : consommation par période et température du jour, sur le même axe du temps ;
+- un **nuage de points** kg/jour selon la température, avec sa droite de tendance (« chaque degré
+  de moins coûte X kg/jour ») ;
+- un **bilan par saison de chauffe** (1er juillet → 30 juin).
+
+## Vie privée
+
+Aucun compte, aucun serveur : les saisies restent dans le `localStorage` du navigateur. Seules les
+requêtes météo sortent de l'appareil, vers Open-Meteo, et ne contiennent que les coordonnées de la
+commune et des dates. Les boutons **Sauvegarder (JSON)** / **Restaurer** permettent de garder une
+copie ou de changer d'appareil ; **Exporter pour tableur (CSV)** produit un fichier lisible par
+Excel ou LibreOffice (séparateur `;`, virgule décimale).
+
+## Développer
+
+Aucune dépendance, aucune compilation : HTML, CSS et modules JavaScript.
+
+```sh
+npm run serve   # http://localhost:8080 (python3 -m http.server)
+npm test        # tests des calculs, de la météo et de la saisie (node --test, Node ≥ 20)
+```
+
+| Fichier | Rôle |
+|---|---|
+| `js/calc.js` | calculs purs : périodes, DJU, régression, saisons, estimation |
+| `js/meteo.js` | récupération et mise en cache des températures (archive Open-Meteo, prévision en secours) |
+| `js/charts.js` | graphiques SVG faits main, avec infobulles |
+| `js/app.js` | interface, stockage, sauvegarde/restauration |
+| `sw.js`, `manifest.webmanifest` | application installable et utilisable hors ligne |
+
+Le lieu se change dans `js/meteo.js` (`LIEU`), le poids d'un sac et la base des DJU dans
+`js/calc.js`.
+
+Météo : [Open-Meteo.com](https://open-meteo.com/), sous licence CC BY 4.0.

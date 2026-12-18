@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Suivi pellets</title>
+    <meta name="description" content="Suivre sa consommation de pellets à chaque remplissage, face à la météo." />
+    <meta name="theme-color" content="#1b64be" />
+    <link rel="manifest" href="manifest.webmanifest" />
+    <link rel="icon" href="icons/icone.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="icons/icone-180.png" />
+    <link rel="stylesheet" href="css/style.css" />
+    <script type="module" src="js/app.js"></script>
+  </head>
+  <body>
+    <header class="entete">
+      <h1>Suivi pellets</h1>
+      <p class="sous-titre">Consommation de la chaudière, face à la météo de Neuilly-Crimolois</p>
+    </header>
+
+    <main>
+      <section class="carte" aria-labelledby="titre-saisie">
+        <h2 id="titre-saisie">Nouveau remplissage</h2>
+        <form id="formulaire" novalidate>
+          <div class="champs">
+            <label class="champ">
+              <span>Date</span>
+              <input type="date" id="date" required />
+            </label>
+            <div class="champ">
+              <label for="sacs">Sacs de 15 kg versés</label>
+              <div class="compteur">
+                <button type="button" class="bouton-rond" data-delta="-1" aria-label="Un sac de moins">−</button>
+                <input type="number" id="sacs" min="0.5" step="0.5" inputmode="decimal" required />
+                <button type="button" class="bouton-rond" data-delta="1" aria-label="Un sac de plus">+</button>
+              </div>
+            </div>
+          </div>
+          <p class="aide" id="aide-kg"></p>
+          <div class="actions">
+            <button type="submit" class="principal" id="bouton-enregistrer">Enregistrer</button>
+            <button type="button" id="bouton-annuler" hidden>Annuler</button>
+            <button type="button" id="bouton-supprimer" class="danger" hidden>Supprimer ce remplissage</button>
+          </div>
+          <p id="message" class="message" role="status"></p>
+        </form>
+      </section>
+
+      <section class="carte" id="vide">
+        <h2>Pour commencer</h2>
+        <p>
+          Note le jour de ton prochain plein (ou du dernier dont tu te souviens) : il sert de
+          <strong>point de départ</strong>. Dès le remplissage suivant, la consommation de la période
+          apparaît : la cuve étant remplie à ras à chaque fois, les sacs versés correspondent à ce qui a
+          brûlé entre-temps.
+        </p>
+      </section>
+
+      <section class="carte" id="en-cours" hidden aria-labelledby="titre-en-cours">
+        <h2 id="titre-en-cours">Depuis le dernier plein</h2>
+        <div id="en-cours-contenu"></div>
+      </section>
+
+      <section class="tuiles" id="tuiles" hidden></section>
+
+      <section class="carte" id="bloc-chrono" hidden aria-labelledby="titre-chrono">
+        <h2 id="titre-chrono">Consommation et température dans le temps</h2>
+        <p class="aide">Chaque barre couvre une période entre deux remplissages. Survole ou touche le graphique pour le détail.</p>
+        <div class="graphique" id="chrono"></div>
+      </section>
+
+      <section class="carte" id="bloc-nuage" hidden aria-labelledby="titre-nuage">
+        <h2 id="titre-nuage">Consommation selon la température</h2>
+        <p class="aide">Un point par période : plus il fait froid, plus la chaudière consomme.</p>
+        <div class="graphique" id="nuage"></div>
+        <p class="aide" id="legende-nuage"></p>
+      </section>
+
+      <section class="carte" id="bloc-periodes" hidden aria-labelledby="titre-periodes">
+        <h2 id="titre-periodes">Remplissages</h2>
+        <p class="aide">Touche une date pour la modifier ou la supprimer.</p>
+        <div class="defile">
+          <table class="tableau">
+            <thead>
+              <tr>
+                <th scope="col">Date</th>
+                <th scope="col" class="num">Sacs</th>
+                <th scope="col" class="num">Jours</th>
+                <th scope="col" class="num">kg/jour</th>
+                <th scope="col" class="num">T moy</th>
+                <th scope="col" class="num">DJU</th>
+                <th scope="col" class="num">kg/DJU</th>
+              </tr>
+            </thead>
+            <tbody id="corps-periodes"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="carte" id="bloc-saisons" hidden aria-labelledby="titre-saisons">
+        <h2 id="titre-saisons">Par saison de chauffe</h2>
+        <p class="aide">Du 1<sup>er</sup> juillet au 30 juin. Le kg/DJU permet de comparer un hiver doux et un hiver rude.</p>
+        <div class="defile">
+          <table class="tableau">
+            <thead>
+              <tr>
+                <th scope="col">Saison</th>
+                <th scope="col" class="num">Sacs</th>
+                <th scope="col" class="num">kg</th>
+                <th scope="col" class="num">kg/jour</th>
+                <th scope="col" class="num">T moy</th>
+                <th scope="col" class="num">DJU</th>
+                <th scope="col" class="num">kg/DJU</th>
+              </tr>
+            </thead>
+            <tbody id="corps-saisons"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="carte" aria-labelledby="titre-donnees">
+        <h2 id="titre-donnees">Données</h2>
+        <p class="aide" id="etat-meteo"></p>
+        <div class="actions">
+          <button type="button" id="bouton-meteo">Actualiser la météo</button>
+          <button type="button" id="bouton-export-json">Sauvegarder (JSON)</button>
+          <button type="button" id="bouton-export-csv">Exporter pour tableur (CSV)</button>
+          <button type="button" id="bouton-import">Restaurer une sauvegarde</button>
+          <input type="file" id="fichier-import" accept="application/json,.json" hidden />
+        </div>
+        <p class="aide">
+          Tes saisies restent dans ce navigateur, sur cet appareil. Pense à sauvegarder de temps en temps,
+          et à restaurer la sauvegarde si tu changes de téléphone.
+        </p>
+      </section>
+
+      <details class="carte">
+        <summary>Comment c'est calculé</summary>
+        <ul>
+          <li>
+            <strong>Consommation d'une période</strong> : sacs versés au remplissage × 15 kg, divisés par le
+            nombre de jours depuis le remplissage précédent. Cela suppose une cuve remplie à ras à chaque fois.
+          </li>
+          <li>
+            <strong>Température</strong> : moyenne de (min + max) / 2 de chaque jour de la période, d'après
+            Open-Meteo pour Neuilly-Crimolois. Le jour du remplissage compte dans la période suivante.
+          </li>
+          <li>
+            <strong>DJU (degrés-jours unifiés)</strong> : pour chaque jour, 18 °C moins la température moyenne,
+            ou 0 s'il fait plus de 18 °C. Leur somme mesure le « froid à compenser » ; le <strong>kg/DJU</strong>
+            rend donc deux périodes comparables quelle que soit la météo. S'il varie, c'est que le logement ou
+            la chaudière a changé (réglage, isolation, qualité des pellets…).
+          </li>
+          <li>
+            <strong>Estimation depuis le dernier plein</strong> : DJU écoulés jusqu'à hier × kg/DJU moyen de
+            toutes tes périodes. Une période dont il manque plus de 20 % des jours de météo n'entre pas dans
+            les moyennes météo.
+          </li>
+        </ul>
+      </details>
+    </main>
+
+    <footer class="pied">
+      Météo : <a href="https://open-meteo.com/" rel="noopener">Open-Meteo.com</a> (CC BY 4.0).
+      <span id="version"></span>
+    </footer>
+  </body>
+</html>
