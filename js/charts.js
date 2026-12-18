@@ -95,10 +95,11 @@ function reperesMois(debut, fin, largeurUtile) {
 const NOMS_MOIS = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
 
 /**
- * Chronologie : deux panneaux superposés, même axe du temps, chacun son axe vertical
+ * Chronologie : trois panneaux superposés, même axe du temps, chacun son axe vertical
  * (pas de double axe sur un même tracé).
- * - en haut, kg/jour de chaque période (barre aussi large que la période) ;
- * - en bas, la température moyenne de chaque jour, avec la base des DJU.
+ * - kg/jour de chaque période (barre aussi large que la période) ;
+ * - température moyenne de chaque jour, avec la base des DJU ;
+ * - heures de soleil de chaque jour.
  */
 export function dessinerChronologie(conteneur, { periodes, meteo, aujourdhui }) {
   conteneur.querySelector('svg')?.remove();
@@ -113,11 +114,12 @@ export function dessinerChronologie(conteneur, { periodes, meteo, aujourdhui }) 
   const marge = { g: 44, d: 12 };
   const p1 = { haut: 26, h: 150 };
   const p2 = { haut: p1.haut + p1.h + 44, h: 130 };
-  const H = p2.haut + p2.h + 28;
+  const p3 = { haut: p2.haut + p2.h + 44, h: 80 };
+  const H = p3.haut + p3.h + 28;
   const largeurUtile = L - marge.g - marge.d;
   const xJour = (j) => marge.g + (joursEntre(debut, j) / totalJours) * largeurUtile;
 
-  const svg = creerSvg(L, H, 'Consommation par période et température journalière dans le temps');
+  const svg = creerSvg(L, H, 'Consommation par période, température et ensoleillement journaliers dans le temps');
   let html = '';
 
   // Grille verticale des mois, commune aux deux panneaux
@@ -130,8 +132,8 @@ export function dessinerChronologie(conteneur, { periodes, meteo, aujourdhui }) 
     let libelle = m === 1 ? j.slice(0, 4) : NOMS_MOIS[m - 1];
     if (reperes !== mois) libelle = `${Number(j.slice(8))} ${NOMS_MOIS[m - 1]}`;
     const ancre = reperes !== mois ? (j === debut ? 'start' : 'end') : 'middle';
-    html += `<line class="grille" x1="${x}" x2="${x}" y1="${p1.haut}" y2="${p2.haut + p2.h}"/>`;
-    html += `<text class="axe" x="${x}" y="${p2.haut + p2.h + 18}" text-anchor="${ancre}">${libelle}</text>`;
+    html += `<line class="grille" x1="${x}" x2="${x}" y1="${p1.haut}" y2="${p3.haut + p3.h}"/>`;
+    html += `<text class="axe" x="${x}" y="${p3.haut + p3.h + 18}" text-anchor="${ancre}">${libelle}</text>`;
   }
 
   // Panneau 1 : kg/jour
@@ -191,9 +193,45 @@ export function dessinerChronologie(conteneur, { periodes, meteo, aujourdhui }) 
   else html += `<text class="axe" x="${marge.g + largeurUtile / 2}" y="${p2.haut + p2.h / 2}" text-anchor="middle">Pas encore de données météo</text>`;
   html += `<text class="axe etiquette" x="${L - marge.d}" y="${y2(BASE_DJU) - 5}" text-anchor="end">${BASE_DJU} °C, base des DJU</text>`;
 
+  // Panneau 3 : heures de soleil du jour (aire, plus lisible que des barres d'un pixel)
+  let maxSoleil = 0;
+  for (let j = debut; j < fin; j = ajouterJours(j, 1)) {
+    if (typeof meteo[j]?.soleil === 'number') maxSoleil = Math.max(maxSoleil, meteo[j].soleil);
+  }
+  const ticks3 = graduations(0, Math.max(4, maxSoleil), 2);
+  const y3 = echelle(0, ticks3[ticks3.length - 1], p3.haut + p3.h, p3.haut);
+  html += `<text class="titre-panneau" x="${marge.g}" y="${p3.haut - 10}">Ensoleillement du jour (h)</text>`;
+  for (const t of ticks3) {
+    html += `<line class="grille" x1="${marge.g}" x2="${L - marge.d}" y1="${y3(t)}" y2="${y3(t)}"/>`;
+    html += `<text class="axe" x="${marge.g - 6}" y="${y3(t) + 4}" text-anchor="end">${fmt(t, 1)}</text>`;
+  }
+  const base3 = (p3.haut + p3.h).toFixed(1);
+  let aire = '';
+  let trait = '';
+  let morceau = [];
+  const fermer = () => {
+    if (!morceau.length) return;
+    const pts = morceau.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`);
+    trait += `M${pts.join('L')}`;
+    aire += `M${morceau[0][0].toFixed(1)},${base3}L${pts.join('L')}L${morceau[morceau.length - 1][0].toFixed(1)},${base3}Z`;
+    morceau = [];
+  };
+  for (let j = debut; j < fin; j = ajouterJours(j, 1)) {
+    const v = meteo[j]?.soleil;
+    if (typeof v !== 'number') {
+      fermer();
+      continue;
+    }
+    morceau.push([xJour(j) + demiJour, y3(v)]);
+  }
+  fermer();
+  if (trait) html += `<path class="aire-soleil" d="${aire}"/><path class="courbe-soleil" d="${trait}"/>`;
+  else html += `<text class="axe" x="${marge.g + largeurUtile / 2}" y="${p3.haut + p3.h / 2}" text-anchor="middle">Pas encore de données d'ensoleillement</text>`;
+  html += `<line class="ligne-base" x1="${marge.g}" x2="${L - marge.d}" y1="${base3}" y2="${base3}"/>`;
+
   // Réticule et zone de survol
-  html += `<line class="reticule" x1="0" x2="0" y1="${p1.haut}" y2="${p2.haut + p2.h}" visibility="hidden"/>`;
-  html += `<rect class="zone-survol" x="${marge.g}" y="${p1.haut}" width="${largeurUtile}" height="${p2.haut + p2.h - p1.haut}"/>`;
+  html += `<line class="reticule" x1="0" x2="0" y1="${p1.haut}" y2="${p3.haut + p3.h}" visibility="hidden"/>`;
+  html += `<rect class="zone-survol" x="${marge.g}" y="${p1.haut}" width="${largeurUtile}" height="${p3.haut + p3.h - p1.haut}"/>`;
   svg.innerHTML = html;
   conteneur.prepend(svg);
 
@@ -215,8 +253,11 @@ export function dessinerChronologie(conteneur, { periodes, meteo, aujourdhui }) 
     h += m
       ? `<div>${fmt(tMoyJour(m), 1)} °C en moyenne <span class="discret">(min ${fmt(m.tmin, 1)}, max ${fmt(m.tmax, 1)})</span></div>`
       : '<div class="discret">pas de météo pour ce jour</div>';
+    if (typeof m?.soleil === 'number') h += `<div>${fmt(m.soleil, 1)} h de soleil</div>`;
     if (periode) {
-      h += `<div class="sep">Du ${fmtDateCourte(periode.debut)} au ${fmtDateCourte(periode.date)} : <strong>${fmt(periode.kgParJour, 1)} kg/jour</strong></div>`;
+      h += `<div class="sep">Du ${fmtDateCourte(periode.debut)} au ${fmtDateCourte(periode.date)} : <strong>${fmt(periode.kgParJour, 1)} kg/jour</strong>`;
+      if (periode.soleil !== null) h += `<br><span class="discret">${fmt(periode.tMoy, 1)} °C et ${fmt(periode.soleil, 1)} h de soleil par jour en moyenne</span>`;
+      h += '</div>';
     } else if (jour >= dernier) {
       h += '<div class="sep discret">Période en cours</div>';
     }
@@ -305,6 +346,7 @@ export function dessinerNuage(conteneur, { points, regression }) {
     bulle.montrer(
       `<strong>Du ${fmtDateCourte(periode.debut)} au ${fmtDateCourte(periode.date)}</strong>` +
         `<div>${fmt(periode.kgParJour, 1)} kg/jour à ${fmt(periode.tMoy, 1)} °C</div>` +
+        (periode.soleil !== null ? `<div>${fmt(periode.soleil, 1)} h de soleil par jour</div>` : '') +
         `<div class="discret">${fmt(periode.sacs)} sac${periode.sacs > 1 ? 's' : ''} en ${periode.jours} jours</div>`,
       (x(points[meilleur].x) / L) * r.width + r.left - cr.left,
       (y(points[meilleur].y) / H) * r.height + r.top - cr.top,

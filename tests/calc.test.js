@@ -5,6 +5,7 @@ import {
   bilanSaisons,
   calculerPeriodes,
   djuJour,
+  effetSoleil,
   estDateValide,
   estimationEnCours,
   joursEntre,
@@ -13,6 +14,7 @@ import {
   normaliserRemplissages,
   pointsNuage,
   regressionLineaire,
+  regressionMultiple,
   saisonDe,
   statsMeteo,
 } from '../js/calc.js';
@@ -170,3 +172,103 @@ test('estimation depuis le dernier plein, par les DJU puis par les jours', () =>
 
   assert.equal(estimationEnCours(p, meteo, '2026-11-11').kg, 0);
 });
+
+test('ensoleillement moyen par période, ignoré si trop de jours inconnus', () => {
+  const meteo = meteoConstante('2026-11-01', '2026-11-11', 0, 8);
+  for (const j of listeJours('2026-11-01', '2026-11-11')) Object.assign(meteo[j], { soleil: 3, rayonnement: 2 });
+  meteo['2026-11-01'].soleil = 5;
+  meteo['2026-11-01'].rayonnement = 4;
+  const s = statsMeteo(meteo, '2026-11-01', '2026-11-11');
+  assert.ok(Math.abs(s.soleil - 3.2) < 1e-12);
+  assert.ok(Math.abs(s.rayonnement - 2.2) < 1e-12);
+  for (const j of listeJours('2026-11-01', '2026-11-04')) meteo[j].soleil = null; // 3 jours sur 10 inconnus
+  assert.equal(statsMeteo(meteo, '2026-11-01', '2026-11-11').soleil, null);
+});
+
+test('régression multiple : retrouve des coefficients exacts', () => {
+  // y = 2 + 0,5·a − 0,8·b
+  const lignes = [];
+  for (const a of [4, 8, 12, 16]) for (const b of [1, 3, 6]) lignes.push({ x: [1, a, b], y: 2 + 0.5 * a - 0.8 * b, poids: a });
+  const r = regressionMultiple(lignes);
+  assert.ok(Math.abs(r.coef[0] - 2) < 1e-9);
+  assert.ok(Math.abs(r.coef[1] - 0.5) < 1e-9);
+  assert.ok(Math.abs(r.coef[2] + 0.8) < 1e-9);
+  assert.ok(r.erreurType[2] < 1e-6);
+  assert.equal(regressionMultiple([{ x: [1, 2], y: 1 }, { x: [1, 2], y: 3 }, { x: [1, 2], y: 4 }]), null); // colinéaire
+});
+
+/** Remplissages tous les 10 jours ; conso simulée = 1,5 + 0,6·DJU/j − soleil·R/j (+ bruit). */
+function hiverSimule(effetParMJ, nPeriodes = 14, bruit = 0) {
+  const meteo = {};
+  const remplissages = [{ id: 'r0', date: '2026-10-01', sacs: 1 }];
+  let debut = '2026-10-01';
+  for (let i = 1; i <= nPeriodes; i++) {
+    const fin = ajouterJours(debut, 10);
+    // froid et soleil varient indépendamment d'une période à l'autre
+    const t = 2 + ((i * 7) % 11);
+    const r = 1 + ((i * 5) % 6);
+    for (const j of listeJours(debut, fin)) meteo[j] = { tmin: t - 3, tmax: t + 3, soleil: r * 1.2, rayonnement: r };
+    const kgJour = 1.5 + 0.6 * (18 - t) - effetParMJ * r + (i % 2 ? bruit : -bruit);
+    remplissages.push({ id: `r${i}`, date: fin, sacs: (kgJour * 10) / 15 });
+    debut = fin;
+  }
+  return calculerPeriodes(remplissages, meteo);
+}
+
+test('effet du soleil : en attente sous 10 périodes de chauffe, puis mesuré à froid égal', () => {
+  assert.equal(effetSoleil(hiverSimule(0.5, 9)).etat, 'attente');
+  assert.equal(effetSoleil(hiverSimule(0.5, 11)).n, 9); // 2 périodes à 11 et 12 °C écartées
+  assert.equal(effetSoleil(hiverSimule(0.5, 11)).etat, 'attente');
+  const e = effetSoleil(hiverSimule(0.5, 14, 0.1));
+  assert.equal(e.etat, 'mesure');
+  assert.ok(Math.abs(e.kgParMJ - 0.5) < 0.05, `kg/MJ ${e.kgParMJ}`);
+  assert.ok(e.soleilLumineux > e.soleilGris);
+  assert.ok(e.ecartKgJour > 0);
+});
+
+test('effet du soleil : rien d\u2019annoncé quand il se perd dans le bruit', () => {
+  const e = effetSoleil(hiverSimule(0, 14, 1.5));
+  assert.equal(e.etat, 'non-mesurable');
+});
+
+test('estimation en cours : utilise le modèle soleil quand il est mesuré', () => {
+  const periodes = hiverSimule(0.5, 14, 0.1);
+  const dernier = periodes[periodes.length - 1].date;
+  const meteo = {};
+  for (const j of listeJours(dernier, ajouterJours(dernier, 4))) meteo[j] = { tmin: 0, tmax: 6, soleil: 6, rayonnement: 5 };
+  const e = estimationEnCours(periodes, meteo, ajouterJours(dernier, 4));
+  assert.equal(e.methode, 'soleil');
+  // 4 jours × (1,5 + 0,6·15 − 0,5·5) = 4 × 8 = 32 kg
+  assert.ok(Math.abs(e.kg - 32) < 1, `kg ${e.kg}`);
+  assert.equal(e.soleil, 6);
+});
+
+test('effet du soleil : l\u2019été sans chauffe ne masque pas l\u2019effet d\u2019hiver', () => {
+  const periodes = hiverSimule(0.5, 14, 0.1);
+  // on ajoute un été très lumineux où la chaudière ne consomme presque rien
+  const meteo = {};
+  const remplissages = periodes.map((p) => ({ id: p.id, date: p.date, sacs: p.sacs }));
+  let debut = periodes[periodes.length - 1].date;
+  for (let i = 0; i < 4; i++) {
+    const fin = ajouterJours(debut, 30);
+    for (const j of listeJours(debut, fin)) meteo[j] = { tmin: 14, tmax: 28, soleil: 10, rayonnement: 22 };
+    remplissages.push({ id: `ete${i}`, date: fin, sacs: 1 });
+    debut = fin;
+  }
+  const toutes = calculerPeriodes(remplissages, { ...meteoDe(periodes), ...meteo });
+  const e = effetSoleil(toutes);
+  assert.equal(e.etat, 'mesure');
+  assert.ok(Math.abs(e.kgParMJ - 0.5) < 0.05, `kg/MJ ${e.kgParMJ}`);
+});
+
+/** Reconstitue la météo d'un jeu de périodes simulé (mêmes valeurs que hiverSimule). */
+function meteoDe(periodes) {
+  const meteo = {};
+  periodes.forEach((p, i) => {
+    if (p.depart) return;
+    const t = 2 + ((i * 7) % 11);
+    const r = 1 + ((i * 5) % 6);
+    for (const j of listeJours(p.debut, p.date)) meteo[j] = { tmin: t - 3, tmax: t + 3, soleil: r * 1.2, rayonnement: r };
+  });
+  return meteo;
+}

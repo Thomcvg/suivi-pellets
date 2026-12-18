@@ -64,7 +64,7 @@
       <section class="tuiles" id="tuiles" hidden></section>
 
       <section class="carte" id="bloc-chrono" hidden aria-labelledby="titre-chrono">
-        <h2 id="titre-chrono">Consommation et température dans le temps</h2>
+        <h2 id="titre-chrono">Consommation, température et soleil dans le temps</h2>
         <p class="aide">Chaque barre couvre une période entre deux remplissages. Survole ou touche le graphique pour le détail.</p>
         <div class="graphique" id="chrono"></div>
       </section>
@@ -76,9 +76,14 @@
         <p class="aide" id="legende-nuage"></p>
       </section>
 
+      <section class="carte" id="bloc-soleil" hidden aria-labelledby="titre-soleil">
+        <h2 id="titre-soleil">Effet du soleil</h2>
+        <div id="soleil-contenu"></div>
+      </section>
+
       <section class="carte" id="bloc-periodes" hidden aria-labelledby="titre-periodes">
         <h2 id="titre-periodes">Remplissages</h2>
-        <p class="aide">Touche une date pour la modifier ou la supprimer.</p>
+        <p class="aide">Touche une date pour la modifier ou la supprimer. Soleil : heures par jour en moyenne.</p>
         <div class="defile">
           <table class="tableau">
             <thead>
@@ -88,6 +93,7 @@
                 <th scope="col" class="num">Jours</th>
                 <th scope="col" class="num">kg/jour</th>
                 <th scope="col" class="num">T moy</th>
+                <th scope="col" class="num">Soleil</th>
                 <th scope="col" class="num">DJU</th>
                 <th scope="col" class="num">kg/DJU</th>
               </tr>
@@ -109,6 +115,7 @@
                 <th scope="col" class="num">kg</th>
                 <th scope="col" class="num">kg/jour</th>
                 <th scope="col" class="num">T moy</th>
+                <th scope="col" class="num">Soleil</th>
                 <th scope="col" class="num">DJU</th>
                 <th scope="col" class="num">kg/DJU</th>
               </tr>
@@ -152,9 +159,23 @@
             la chaudière a changé (réglage, isolation, qualité des pellets…).
           </li>
           <li>
-            <strong>Estimation depuis le dernier plein</strong> : DJU écoulés jusqu'à hier × kg/DJU moyen de
-            toutes tes périodes. Une période dont il manque plus de 20 % des jours de météo n'entre pas dans
-            les moyennes météo.
+            <strong>Ensoleillement</strong> : heures de soleil de chaque jour (estimées par Open-Meteo, plutôt
+            généreuses en hiver) pour l'affichage ; rayonnement solaire reçu au sol (MJ/m²) pour le calcul,
+            car c'est lui qui chauffe à travers les vitrages.
+          </li>
+          <li>
+            <strong>Effet du soleil</strong> : en hiver, les journées ensoleillées sont souvent aussi les plus
+            froides. Pour ne pas confondre les deux, l'application ajuste ensemble kg/jour ≈ a + b × DJU par jour
+            + c × rayonnement par jour, sur tes périodes de chauffe (moyenne de 10 °C ou moins ; les plus
+            longues comptent davantage). À la mi-saison et en été, la chaudière tourne peu quel que soit le
+            soleil : ces périodes masqueraient l'effet. Il n'est annoncé qu'à partir de 10 périodes de chauffe,
+            et seulement s'il se distingue nettement du hasard (plus de deux erreurs types).
+          </li>
+          <li>
+            <strong>Estimation depuis le dernier plein</strong> : si l'effet du soleil est mesuré et qu'il fait
+            froid, ce modèle appliqué au froid et au soleil écoulés jusqu'à hier ; sinon, DJU écoulés × kg/DJU moyen de toutes
+            tes périodes. Une période dont il manque plus de 20 % des jours de météo n'entre pas dans les
+            moyennes météo.
           </li>
         </ul>
       </details>

@@ -2,6 +2,7 @@ import {
   POIDS_SAC_KG,
   bilanSaisons,
   calculerPeriodes,
+  effetSoleil,
   estDateValide,
   estimationEnCours,
   jourLocal,
@@ -15,7 +16,7 @@ import { completerMeteo } from './meteo.js';
 import { dessinerChronologie, dessinerNuage, esc } from './charts.js';
 import { fmt, fmtDate, fmtDateCourte } from './format.js';
 
-const VERSION = '1.0.1';
+const VERSION = '1.1.0';
 const SACS_PAR_DEFAUT = 6;
 const CLE_REMPLISSAGES = 'suivi-pellets:remplissages';
 const CLE_METEO = 'suivi-pellets:meteo';
@@ -226,8 +227,10 @@ function rendreEnCours(periodes, aujourdhui) {
   }
   const details = [`${pluriel(est.jours, 'jour')} depuis le ${fmtDate(est.depuis)}`];
   if (est.tMoy !== null) details.push(`${fmt(est.tMoy, 1)} °C en moyenne`);
+  if (est.soleil !== null) details.push(`${fmt(est.soleil, 1)} h de soleil par jour`);
   if (est.dju !== null) details.push(`${fmt(est.dju)} DJU`);
   html += `<p class="aide">${details.join(' · ')}</p>`;
+  if (est.methode === 'soleil') html += '<p class="aide">Estimation : ton modèle froid + soleil, appliqué à la météo jusqu\u2019à hier.</p>';
   if (est.methode === 'dju') html += '<p class="aide">Estimation : DJU écoulés jusqu\u2019à hier × ton kg/DJU moyen.</p>';
   if (est.methode === 'jours') html += '<p class="aide">Estimation sans météo : jours écoulés × ta consommation moyenne par jour.</p>';
   $('en-cours-contenu').innerHTML = html;
@@ -267,12 +270,12 @@ function rendreTableau(periodes) {
   const lignes = [...periodes].reverse().map((p) => {
     const date = `<td><button type="button" class="lien" data-modifier="${esc(p.id)}" aria-label="Modifier le remplissage du ${fmtDate(p.date)}">${fmtDateCourte(p.date)}</button></td>`;
     if (p.depart) {
-      return `<tr>${date}<td class="num">${fmt(p.sacs, 1)}</td><td colspan="5" class="discret">point de départ</td></tr>`;
+      return `<tr>${date}<td class="num">${fmt(p.sacs, 1)}</td><td colspan="6" class="discret">point de départ</td></tr>`;
     }
     return `<tr>${date}<td class="num">${fmt(p.sacs, 1)}</td><td class="num">${p.jours}</td>${celluleNum(p.kgParJour, 1)}${celluleNum(
       p.tMoy,
       1,
-    )}${celluleNum(p.dju, 0, p.partiel)}${celluleNum(p.kgParDju, 2)}</tr>`;
+    )}${celluleNum(p.soleil, 1)}${celluleNum(p.dju, 0, p.partiel)}${celluleNum(p.kgParDju, 2)}</tr>`;
   });
   $('corps-periodes').innerHTML = lignes.join('');
 }
@@ -286,7 +289,7 @@ function rendreSaisons(periodes) {
         `<tr><td>${s.saison}</td><td class="num">${fmt(s.sacs, 1)}</td><td class="num">${fmt(s.kg)}</td>${celluleNum(s.kgParJour, 1)}${celluleNum(
           s.tMoy,
           1,
-        )}${celluleNum(s.dju, 0)}${celluleNum(s.kgParDju, 2)}</tr>`,
+        )}${celluleNum(s.soleil, 1)}${celluleNum(s.dju, 0)}${celluleNum(s.kgParDju, 2)}</tr>`,
     )
     .join('');
 }
@@ -316,6 +319,25 @@ function rendreGraphiques(periodes, aujourdhui) {
   }
 }
 
+function rendreSoleil(periodes) {
+  const conso = periodes.filter((p) => !p.depart);
+  $('bloc-soleil').hidden = !conso.length;
+  if (!conso.length) return;
+  const e = effetSoleil(periodes);
+  let html;
+  if (e.etat === 'attente') {
+    html = `<p>Pour séparer l'effet du soleil de celui du froid, il faut au moins <strong>${e.min} périodes de chauffe</strong> (température moyenne de 10 °C ou moins). Tu en as <strong>${e.n}</strong> : encore ${pluriel(e.min - e.n, 'remplissage')} par temps froid.</p>`;
+  } else if (e.etat === 'non-mesurable') {
+    html = `<p>Sur tes ${e.n} périodes de chauffe, l'effet du soleil ne se distingue pas encore du hasard. Il est peut-être faible chez toi (peu de vitrages au sud), ou il faut plus de recul.</p>`;
+  } else if (e.etat === 'inattendu') {
+    html = `<p>Sur tes ${e.n} périodes de chauffe, les plus ensoleillées semblent consommer <em>plus</em> à froid égal : c'est sans doute un autre facteur qui se mêle (réglages, absences, saison). Rien n'est retenu pour l'estimation.</p>`;
+  } else {
+    html = `<p class="estimation">À froid égal, une période lumineuse (≈ ${fmt(e.soleilLumineux, 1)} h de soleil par jour) consomme environ <strong>${fmt(e.ecartKgJour, 1)} kg/jour</strong> de moins qu'une période grise (≈ ${fmt(e.soleilGris, 1)} h par jour).</p>`;
+    html += `<p class="aide">Soit ${fmt(e.kgParMJ, 2)} kg/jour de moins par MJ/m² de rayonnement solaire quotidien, mesuré sur ${e.n} périodes de chauffe. L'estimation depuis le dernier plein en tient compte.</p>`;
+  }
+  $('soleil-contenu').innerHTML = html;
+}
+
 function rendre() {
   const aujourdhui = jourLocal();
   const periodes = calculerPeriodes(etat.remplissages, etat.meteo);
@@ -325,6 +347,7 @@ function rendre() {
   rendreTableau(periodes);
   rendreSaisons(periodes);
   rendreGraphiques(periodes, aujourdhui);
+  rendreSoleil(periodes);
   majEtatMeteo();
 }
 
@@ -354,10 +377,10 @@ function exporterJson() {
 function exporterCsv() {
   const periodes = calculerPeriodes(etat.remplissages, etat.meteo);
   const num = (v, d) => (v === null || v === undefined ? '' : v.toFixed(d).replace('.', ','));
-  const lignes = [['date', 'sacs', 'kg', 'debut_periode', 'jours', 'kg_par_jour', 't_moy_C', 'dju', 'kg_par_dju'].join(';')];
+  const lignes = [['date', 'sacs', 'kg', 'debut_periode', 'jours', 'kg_par_jour', 't_moy_C', 'soleil_h_par_jour', 'rayonnement_MJ_m2_par_jour', 'dju', 'kg_par_dju'].join(';')];
   for (const p of periodes) {
     lignes.push(
-      [p.date, num(p.sacs, 1), num(p.sacs * POIDS_SAC_KG, 1), p.debut ?? '', p.jours ?? '', num(p.kgParJour ?? null, 2), num(p.tMoy ?? null, 1), num(p.dju ?? null, 1), num(p.kgParDju ?? null, 3)].join(';'),
+      [p.date, num(p.sacs, 1), num(p.sacs * POIDS_SAC_KG, 1), p.debut ?? '', p.jours ?? '', num(p.kgParJour ?? null, 2), num(p.tMoy ?? null, 1), num(p.soleil ?? null, 1), num(p.rayonnement ?? null, 2), num(p.dju ?? null, 1), num(p.kgParDju ?? null, 3)].join(';'),
     );
   }
   telecharger(`suivi-pellets-${jourLocal()}.csv`, `\ufeff${lignes.join('\r\n')}\r\n`, 'text/csv;charset=utf-8');

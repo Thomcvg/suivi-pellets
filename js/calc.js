@@ -5,6 +5,11 @@
 export const POIDS_SAC_KG = 15;
 export const BASE_DJU = 18; // °C, convention « méthode météo » des degrés-jours unifiés
 export const COUVERTURE_MIN = 0.8; // part minimale de jours avec météo pour qu'une période compte
+export const MIN_PERIODES_SOLEIL = 10; // en dessous, l'effet du soleil n'est pas estimé
+// L'effet du soleil n'est cherché que sur les périodes de vraie chauffe (moyenne ≤ 10 °C) :
+// à la mi-saison et en été la chaudière tourne peu quel que soit le soleil, et ces périodes
+// lumineuses mais sans chauffage masqueraient l'effet.
+export const SEUIL_CHAUFFE_DJU_JOUR = 8;
 
 const JOUR_MS = 86_400_000;
 const FORMAT_DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -70,14 +75,23 @@ export function statsMeteo(meteo, debut, finExclue) {
   let n = 0;
   let sommeT = 0;
   let sommeDju = 0;
+  let nSoleil = 0;
+  let sommeSoleil = 0;
+  let sommeRayonnement = 0;
   for (const j of jours) {
     const m = meteo[j];
     if (!m) continue;
     n += 1;
     sommeT += tMoyJour(m);
     sommeDju += djuJour(m.tmin, m.tmax);
+    if (typeof m.soleil === 'number' && typeof m.rayonnement === 'number') {
+      nSoleil += 1;
+      sommeSoleil += m.soleil;
+      sommeRayonnement += m.rayonnement;
+    }
   }
   const couverture = jours.length ? n / jours.length : 0;
+  const soleilConnu = jours.length > 0 && nSoleil / jours.length >= COUVERTURE_MIN;
   return {
     jours: jours.length,
     joursAvecMeteo: n,
@@ -85,6 +99,9 @@ export function statsMeteo(meteo, debut, finExclue) {
     partiel: n > 0 && n < jours.length,
     tMoy: n ? sommeT / n : null,
     dju: n ? (sommeDju * jours.length) / n : null,
+    // Moyennes par jour ; null si trop de jours sans ensoleillement connu.
+    soleil: soleilConnu ? sommeSoleil / nSoleil : null, // h/jour
+    rayonnement: soleilConnu ? sommeRayonnement / nSoleil : null, // MJ/m²/jour
   };
 }
 
@@ -114,6 +131,8 @@ export function calculerPeriodes(remplissages, meteo = {}) {
       tMoy: m.tMoy,
       dju: m.dju,
       kgParDju: fiable && m.dju >= 1 ? kg / m.dju : null,
+      soleil: m.soleil,
+      rayonnement: m.rayonnement,
       couverture: m.couverture,
       partiel: m.partiel,
       fiable,
@@ -145,6 +164,101 @@ export function regressionLineaire(points) {
   };
 }
 
+/** Inverse d'une petite matrice carrée (Gauss-Jordan). Null si elle est singulière. */
+function inverser(a) {
+  const n = a.length;
+  const m = a.map((ligne, i) => [...ligne, ...ligne.map((_, j) => (i === j ? 1 : 0))]);
+  for (let c = 0; c < n; c++) {
+    let pivot = c;
+    for (let i = c + 1; i < n; i++) if (Math.abs(m[i][c]) > Math.abs(m[pivot][c])) pivot = i;
+    if (Math.abs(m[pivot][c]) < 1e-12) return null;
+    [m[c], m[pivot]] = [m[pivot], m[c]];
+    const p = m[c][c];
+    for (let j = 0; j < 2 * n; j++) m[c][j] /= p;
+    for (let i = 0; i < n; i++) {
+      if (i === c) continue;
+      const f = m[i][c];
+      for (let j = 0; j < 2 * n; j++) m[i][j] -= f * m[c][j];
+    }
+  }
+  return m.map((ligne) => ligne.slice(n));
+}
+
+/**
+ * Moindres carrés pondérés y ≈ Σ coef[k]·x[k] (mettre 1 en x[0] pour la constante).
+ * Renvoie aussi l'erreur type de chaque coefficient, pour juger s'il est mesurable.
+ */
+export function regressionMultiple(lignes) {
+  const n = lignes.length;
+  if (!n) return null;
+  const k = lignes[0].x.length;
+  if (n <= k) return null;
+  const xtx = Array.from({ length: k }, () => new Array(k).fill(0));
+  const xty = new Array(k).fill(0);
+  let sommePoids = 0;
+  for (const { x, y, poids = 1 } of lignes) {
+    sommePoids += poids;
+    for (let i = 0; i < k; i++) {
+      xty[i] += poids * x[i] * y;
+      for (let j = 0; j < k; j++) xtx[i][j] += poids * x[i] * x[j];
+    }
+  }
+  const inv = inverser(xtx);
+  if (!inv) return null;
+  const coef = inv.map((ligne) => ligne.reduce((s, v, j) => s + v * xty[j], 0));
+  const moyY = lignes.reduce((s, l) => s + (l.poids ?? 1) * l.y, 0) / sommePoids;
+  let residus = 0;
+  let total = 0;
+  for (const { x, y, poids = 1 } of lignes) {
+    const prevu = x.reduce((s, v, i) => s + v * coef[i], 0);
+    residus += poids * (y - prevu) ** 2;
+    total += poids * (y - moyY) ** 2;
+  }
+  // Var(coef) = σ²·(XᵀWX)⁻¹, indépendant de l'échelle des poids.
+  const variance = residus / (n - k);
+  const erreurType = inv.map((ligne, i) => Math.sqrt(Math.max(0, variance * ligne[i])));
+  return { coef, erreurType, r2: total ? 1 - residus / total : 1, n };
+}
+
+/**
+ * Effet propre du soleil, à froid égal : kg/jour ≈ a + b·DJU/jour + c·rayonnement/jour,
+ * chaque période pesant selon sa durée. En hiver les jours ensoleillés sont aussi souvent
+ * les plus froids : sans les DJU dans le calcul, les deux effets se confondraient.
+ * L'effet n'est annoncé que si c est négatif et à plus de deux erreurs types de zéro.
+ */
+export function effetSoleil(periodes) {
+  const utiles = periodes.filter(
+    (p) =>
+      !p.depart && p.fiable && p.dju !== null && p.rayonnement !== null && p.dju / p.jours >= SEUIL_CHAUFFE_DJU_JOUR,
+  );
+  const base = { n: utiles.length, min: MIN_PERIODES_SOLEIL };
+  if (utiles.length < MIN_PERIODES_SOLEIL) return { ...base, etat: 'attente' };
+  const reg = regressionMultiple(
+    utiles.map((p) => ({ x: [1, p.dju / p.jours, p.rayonnement], y: p.kgParJour, poids: p.jours })),
+  );
+  if (!reg) return { ...base, etat: 'non-mesurable' };
+  const [, , c] = reg.coef;
+  const se = reg.erreurType[2];
+  if (Math.abs(c) <= 2 * se) return { ...base, etat: 'non-mesurable', reg };
+  if (c > 0) return { ...base, etat: 'inattendu', reg };
+  // Pour parler concrètement : période grise (tiers le moins ensoleillé) contre
+  // période lumineuse (tiers le plus ensoleillé), à froid égal.
+  const tries = [...utiles].sort((a, b) => a.rayonnement - b.rayonnement);
+  const tiers = Math.max(1, Math.floor(tries.length / 3));
+  const moy = (liste, cle) => liste.reduce((s, p) => s + p[cle], 0) / liste.length;
+  const grises = tries.slice(0, tiers);
+  const lumineuses = tries.slice(-tiers);
+  return {
+    ...base,
+    etat: 'mesure',
+    reg,
+    kgParMJ: -c,
+    soleilGris: moy(grises, 'soleil'),
+    soleilLumineux: moy(lumineuses, 'soleil'),
+    ecartKgJour: -c * (moy(lumineuses, 'rayonnement') - moy(grises, 'rayonnement')),
+  };
+}
+
 /** Points du nuage conso / température : une période = un point. */
 export function pointsNuage(periodes) {
   return periodes
@@ -168,7 +282,7 @@ export function bilanSaisons(periodes) {
     const nom = saisonDe(p.date);
     const s = saisons.get(nom) ?? {
       saison: nom, sacs: 0, kg: 0, jours: 0, remplissages: 0,
-      djuFiable: 0, kgFiable: 0, sommeTJours: 0, joursT: 0,
+      djuFiable: 0, kgFiable: 0, sommeTJours: 0, joursT: 0, sommeSoleilJours: 0, joursSoleil: 0,
     };
     s.sacs += p.sacs;
     s.kg += p.kg;
@@ -182,6 +296,10 @@ export function bilanSaisons(periodes) {
       s.sommeTJours += p.tMoy * p.jours;
       s.joursT += p.jours;
     }
+    if (p.soleil !== null) {
+      s.sommeSoleilJours += p.soleil * p.jours;
+      s.joursSoleil += p.jours;
+    }
     saisons.set(nom, s);
   }
   return [...saisons.values()]
@@ -194,6 +312,7 @@ export function bilanSaisons(periodes) {
       jours: s.jours,
       kgParJour: s.jours ? s.kg / s.jours : null,
       tMoy: s.joursT ? s.sommeTJours / s.joursT : null,
+      soleil: s.joursSoleil ? s.sommeSoleilJours / s.joursSoleil : null,
       dju: s.djuFiable || null,
       kgParDju: s.djuFiable >= 1 ? s.kgFiable / s.djuFiable : null,
     }));
@@ -224,7 +343,8 @@ export function kgParJourMoyen(periodes) {
 
 /**
  * Estimation de ce qui a brûlé depuis le dernier plein, jusqu'à hier inclus.
- * Avec la météo : DJU écoulés × kg/DJU moyen. Sans : jours × kg/jour moyen.
+ * Si l'effet du soleil est mesuré : le modèle froid + soleil.
+ * Sinon, avec la météo : DJU écoulés × kg/DJU moyen. Sans : jours × kg/jour moyen.
  */
 export function estimationEnCours(periodes, meteo, aujourdhui) {
   if (!periodes.length) return null;
@@ -234,11 +354,22 @@ export function estimationEnCours(periodes, meteo, aujourdhui) {
   const m = jours > 0 ? statsMeteo(meteo, dernier.date, aujourdhui) : null;
   const refDju = kgParDjuMoyen(periodes);
   const refJour = kgParJourMoyen(periodes);
+  const effet = effetSoleil(periodes);
   let kg = null;
   let methode = null;
   if (jours === 0) {
     kg = 0;
     methode = 'aucune';
+  } else if (
+    effet.etat === 'mesure' &&
+    m &&
+    m.couverture >= COUVERTURE_MIN &&
+    m.rayonnement !== null &&
+    m.dju / jours >= SEUIL_CHAUFFE_DJU_JOUR
+  ) {
+    const [a, b, c] = effet.reg.coef;
+    kg = Math.max(0, a + (b * m.dju) / jours + c * m.rayonnement) * jours;
+    methode = 'soleil';
   } else if (refDju !== null && m && m.couverture >= COUVERTURE_MIN) {
     kg = m.dju * refDju;
     methode = 'dju';
@@ -251,6 +382,7 @@ export function estimationEnCours(periodes, meteo, aujourdhui) {
     jours,
     dju: m ? m.dju : null,
     tMoy: m ? m.tMoy : null,
+    soleil: m ? m.soleil : null,
     kg,
     sacs: kg === null ? null : kg / POIDS_SAC_KG,
     methode,

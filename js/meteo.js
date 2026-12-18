@@ -1,4 +1,5 @@
-// Températures journalières de Neuilly-Crimolois via Open-Meteo (gratuit, sans clé).
+// Températures et ensoleillement journaliers de Neuilly-Crimolois via Open-Meteo
+// (gratuit, sans clé).
 // - L'API d'archive couvre le passé jusqu'à hier. Ses derniers jours peuvent encore
 //   être révisés : ils sont marqués provisoires et redemandés plus tard.
 // - L'API de prévision (past_days) ne sert qu'en secours, si l'archive n'a pas
@@ -17,7 +18,7 @@ const PASSE_MAX_PREVISION = 92; // limite de past_days
 const PARAMS_COMMUNS = {
   latitude: LIEU.latitude,
   longitude: LIEU.longitude,
-  daily: 'temperature_2m_min,temperature_2m_max',
+  daily: 'temperature_2m_min,temperature_2m_max,sunshine_duration,shortwave_radiation_sum',
   timezone: 'Europe/Paris',
 };
 
@@ -27,6 +28,7 @@ export function joursManquants(cache, debut, finExclue, aujourdhui) {
   return listeJours(debut, fin).filter((j) => {
     const m = cache[j];
     if (!m) return true;
+    if (!('soleil' in m)) return true; // jour enregistré avant l'ajout de l'ensoleillement
     return m.src === 'p' && joursEntre(j, aujourdhui) > PROVISOIRE_MAX_JOURS;
   });
 }
@@ -38,7 +40,17 @@ export function lireJournalier(json) {
   d.time.forEach((date, i) => {
     const tmin = d.temperature_2m_min?.[i];
     const tmax = d.temperature_2m_max?.[i];
-    if (typeof tmin === 'number' && typeof tmax === 'number') jours.push({ date, tmin, tmax });
+    const soleil = d.sunshine_duration?.[i];
+    const rayonnement = d.shortwave_radiation_sum?.[i];
+    if (typeof tmin === 'number' && typeof tmax === 'number') {
+      jours.push({
+        date,
+        tmin,
+        tmax,
+        soleil: typeof soleil === 'number' ? soleil / 3600 : null, // secondes → heures
+        rayonnement: typeof rayonnement === 'number' ? rayonnement : null, // MJ/m²
+      });
+    }
   });
   return jours;
 }
@@ -75,9 +87,9 @@ export async function completerMeteo(cache, debut, finExclue, aujourdhui, fetchF
         start_date: manquants[0],
         end_date: manquants[manquants.length - 1],
       });
-      for (const { date, tmin, tmax } of jours) {
+      for (const { date, ...valeurs } of jours) {
         if (date >= aujourdhui) continue;
-        resultat[date] = { tmin, tmax, src: date > limiteDefinitive ? 'p' : 'a' };
+        resultat[date] = { ...valeurs, src: date > limiteDefinitive ? 'p' : 'a' };
         ajouts += 1;
       }
     } catch (e) {
@@ -86,7 +98,7 @@ export async function completerMeteo(cache, debut, finExclue, aujourdhui, fetchF
   }
 
   const secours = joursManquants(resultat, debut, finExclue, aujourdhui).filter(
-    (j) => !resultat[j] && joursEntre(j, aujourdhui) <= PASSE_MAX_PREVISION,
+    (j) => !(resultat[j] && 'soleil' in resultat[j]) && joursEntre(j, aujourdhui) <= PASSE_MAX_PREVISION,
   );
   if (secours.length) {
     try {
@@ -94,10 +106,10 @@ export async function completerMeteo(cache, debut, finExclue, aujourdhui, fetchF
         past_days: Math.max(1, joursEntre(secours[0], aujourdhui)),
         forecast_days: 1,
       });
-      for (const { date, tmin, tmax } of jours) {
+      for (const { date, ...valeurs } of jours) {
         if (date >= aujourdhui) continue;
-        if (resultat[date]) continue;
-        resultat[date] = { tmin, tmax, src: 'p' };
+        if (resultat[date] && 'soleil' in resultat[date]) continue;
+        resultat[date] = { ...valeurs, src: 'p' };
         ajouts += 1;
       }
     } catch (e) {

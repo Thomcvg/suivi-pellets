@@ -10,6 +10,7 @@
   --accent-texte: #ffffff;
   --series-1: #257de0; /* consommation */
   --series-2: #f47230; /* température */
+  --series-3: #f2a600; /* ensoleillement */
   --tendance: #7a7a7a;
   --en-cours: rgba(37, 125, 224, 0.07);
   --erreur: #b3261e;
@@ -35,6 +36,7 @@
     --accent-texte: #0b0b0b;
     --series-1: #338ced;
     --series-2: #e76624;
+    --series-3: #d28e05;
     --tendance: #9c9c9c;
     --en-cours: rgba(51, 140, 237, 0.1);
     --erreur: #ff8a80;
@@ -288,6 +290,21 @@ button.lien {
   text-align: right;
 }
 
+@media (max-width: 480px) {
+  .carte {
+    padding: 14px 12px;
+  }
+
+  .tableau {
+    font-size: 0.85rem;
+  }
+
+  .tableau th,
+  .tableau td {
+    padding: 8px 4px;
+  }
+}
+
 .tableau .discret,
 .discret {
   color: var(--texte-2);
@@ -364,6 +381,18 @@ button.danger {
   fill: none;
   stroke: var(--series-2);
   stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+.graphique .aire-soleil {
+  fill: var(--series-3);
+  opacity: 0.3;
+}
+
+.graphique .courbe-soleil {
+  fill: none;
+  stroke: var(--series-3);
+  stroke-width: 1.5;
   stroke-linejoin: round;
 }
 
