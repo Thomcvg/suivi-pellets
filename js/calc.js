@@ -4,6 +4,10 @@
 
 export const POIDS_SAC_KG = 15;
 export const BASE_DJU = 18; // °C, convention « méthode météo » des degrés-jours unifiés
+// Consigne habituelle du thermostat. Les degrés-jours se calculent par rapport à la consigne
+// réellement réglée : à 18 °C ce sont les DJU classiques, une absence à 15 °C en compte moins.
+export const CONSIGNE_DEFAUT = BASE_DJU;
+export const ECART_CONSIGNE_NOTABLE = 0.25; // °C : en deçà, une période est « à consigne habituelle »
 export const COUVERTURE_MIN = 0.8; // part minimale de jours avec météo pour qu'une période compte
 export const MIN_PERIODES_SOLEIL = 10; // en dessous, l'effet du soleil n'est pas estimé
 // L'effet du soleil n'est cherché que sur les périodes de vraie chauffe (moyenne ≤ 10 °C) :
@@ -51,6 +55,43 @@ export function djuJour(tmin, tmax, base = BASE_DJU) {
   return Math.max(0, base - (tmin + tmax) / 2);
 }
 
+const FORMAT_DATE_HEURE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
+
+export function estDateHeureValide(dh) {
+  return typeof dh === 'string' && FORMAT_DATE_HEURE.test(dh) && estDateValide(dh.slice(0, 10)) && Number(dh.slice(11, 13)) < 24 && Number(dh.slice(14)) < 60;
+}
+
+/** Minutes depuis l'origine pour 'AAAA-MM-JJTHH:MM' (heure murale, sans fuseau). */
+function minutes(dh) {
+  return Date.parse(`${dh}:00Z`) / 60_000;
+}
+
+/**
+ * Consigne moyenne d'un jour : CONSIGNE_DEFAUT, sauf pendant les plages d'exception,
+ * au prorata des heures (une plage qui commence à 18 h ne compte que pour 6 h ce jour-là).
+ */
+export function consigneDuJour(consignes, jour) {
+  if (!consignes.length) return CONSIGNE_DEFAUT;
+  const d0 = minutes(`${jour}T00:00`);
+  const d1 = d0 + 1440;
+  let somme = 0;
+  let couvert = 0;
+  for (const c of consignes) {
+    const a = Math.max(d0, minutes(c.debut));
+    const b = Math.min(d1, minutes(c.fin));
+    if (b > a) {
+      somme += (b - a) * c.consigne;
+      couvert += b - a;
+    }
+  }
+  return (somme + Math.max(0, 1440 - couvert) * CONSIGNE_DEFAUT) / Math.max(1440, couvert);
+}
+
+/** Les plages d'exception se chevauchent-elles ? */
+export function plagesSeChevauchent(a, b) {
+  return minutes(a.debut) < minutes(b.fin) && minutes(b.debut) < minutes(a.fin);
+}
+
 /**
  * Trie par date et fusionne deux saisies tombées le même jour (sacs additionnés),
  * pour qu'aucune période ne dure zéro jour.
@@ -70,8 +111,9 @@ export function normaliserRemplissages(remplissages) {
  * Les DJU des jours manquants sont extrapolés à partir des jours connus
  * (`partiel` le signale) : une période à 95 % couverte reste comparable.
  */
-export function statsMeteo(meteo, debut, finExclue) {
+export function statsMeteo(meteo, debut, finExclue, consignes = []) {
   const jours = listeJours(debut, finExclue);
+  let sommeConsigne = 0;
   let n = 0;
   let sommeT = 0;
   let sommeDju = 0;
@@ -79,11 +121,13 @@ export function statsMeteo(meteo, debut, finExclue) {
   let sommeSoleil = 0;
   let sommeRayonnement = 0;
   for (const j of jours) {
+    const consigne = consigneDuJour(consignes, j);
+    sommeConsigne += consigne;
     const m = meteo[j];
     if (!m) continue;
     n += 1;
     sommeT += tMoyJour(m);
-    sommeDju += djuJour(m.tmin, m.tmax);
+    sommeDju += djuJour(m.tmin, m.tmax, consigne);
     if (typeof m.soleil === 'number' && typeof m.rayonnement === 'number') {
       nSoleil += 1;
       sommeSoleil += m.soleil;
@@ -99,6 +143,7 @@ export function statsMeteo(meteo, debut, finExclue) {
     partiel: n > 0 && n < jours.length,
     tMoy: n ? sommeT / n : null,
     dju: n ? (sommeDju * jours.length) / n : null,
+    consigne: jours.length ? sommeConsigne / jours.length : CONSIGNE_DEFAUT,
     // Moyennes par jour ; null si trop de jours sans ensoleillement connu.
     soleil: soleilConnu ? sommeSoleil / nSoleil : null, // h/jour
     rayonnement: soleilConnu ? sommeRayonnement / nSoleil : null, // MJ/m²/jour
@@ -110,14 +155,14 @@ export function statsMeteo(meteo, debut, finExclue) {
  * les sacs versés au remplissage i correspondent à ce qui a brûlé depuis
  * le remplissage i-1. Le tout premier n'est donc qu'un point de départ.
  */
-export function calculerPeriodes(remplissages, meteo = {}) {
+export function calculerPeriodes(remplissages, meteo = {}, consignes = []) {
   const liste = normaliserRemplissages(remplissages);
   return liste.map((r, i) => {
     if (i === 0) return { id: r.id, date: r.date, sacs: r.sacs, depart: true };
     const debut = liste[i - 1].date;
     const jours = joursEntre(debut, r.date);
     const kg = r.sacs * POIDS_SAC_KG;
-    const m = statsMeteo(meteo, debut, r.date);
+    const m = statsMeteo(meteo, debut, r.date, consignes);
     const fiable = m.couverture >= COUVERTURE_MIN;
     return {
       id: r.id,
@@ -133,6 +178,8 @@ export function calculerPeriodes(remplissages, meteo = {}) {
       kgParDju: fiable && m.dju >= 1 ? kg / m.dju : null,
       soleil: m.soleil,
       rayonnement: m.rayonnement,
+      consigne: m.consigne,
+      consigneModifiee: Math.abs(m.consigne - CONSIGNE_DEFAUT) >= ECART_CONSIGNE_NOTABLE,
       couverture: m.couverture,
       partiel: m.partiel,
       fiable,
@@ -263,7 +310,7 @@ export function effetSoleil(periodes) {
 export function pointsNuage(periodes) {
   return periodes
     .filter((p) => !p.depart && p.fiable && p.tMoy !== null)
-    .map((p) => ({ x: p.tMoy, y: p.kgParJour, periode: p }));
+    .map((p) => ({ x: p.tMoy, y: p.kgParJour, periode: p, consigneModifiee: p.consigneModifiee }));
 }
 
 /** Saison de chauffe : du 1er juillet au 30 juin, nommée « 2025-2026 ». */
@@ -346,12 +393,12 @@ export function kgParJourMoyen(periodes) {
  * Si l'effet du soleil est mesuré : le modèle froid + soleil.
  * Sinon, avec la météo : DJU écoulés × kg/DJU moyen. Sans : jours × kg/jour moyen.
  */
-export function estimationEnCours(periodes, meteo, aujourdhui) {
+export function estimationEnCours(periodes, meteo, aujourdhui, consignes = []) {
   if (!periodes.length) return null;
   const dernier = periodes[periodes.length - 1];
   const jours = joursEntre(dernier.date, aujourdhui);
   if (jours < 0) return null;
-  const m = jours > 0 ? statsMeteo(meteo, dernier.date, aujourdhui) : null;
+  const m = jours > 0 ? statsMeteo(meteo, dernier.date, aujourdhui, consignes) : null;
   const refDju = kgParDjuMoyen(periodes);
   const refJour = kgParJourMoyen(periodes);
   const effet = effetSoleil(periodes);
@@ -383,6 +430,7 @@ export function estimationEnCours(periodes, meteo, aujourdhui) {
     dju: m ? m.dju : null,
     tMoy: m ? m.tMoy : null,
     soleil: m ? m.soleil : null,
+    consigne: m ? m.consigne : null,
     kg,
     sacs: kg === null ? null : kg / POIDS_SAC_KG,
     methode,

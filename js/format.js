@@ -23,3 +23,11 @@ export function fmtDate(jour) {
 export function fmtDateCourte(jour) {
   return dateCourte.format(new Date(`${jour}T00:00:00Z`));
 }
+
+const heure = new Intl.DateTimeFormat('fr-FR', { hour: '2-digit', minute: '2-digit', timeZone: 'UTC' });
+
+/** 'AAAA-MM-JJTHH:MM' → « 20 déc. 2026 à 18:00 » (heure murale, sans fuseau). */
+export function fmtDateHeure(dh) {
+  const d = new Date(`${dh}:00Z`);
+  return `${dateCourte.format(d)} à ${heure.format(d)}`;
+}

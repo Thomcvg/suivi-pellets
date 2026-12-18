@@ -316,6 +316,44 @@ button.lien {
   font-variant-numeric: tabular-nums;
 }
 
+.liste-plages {
+  list-style: none;
+  padding: 0;
+  margin: 12px 0 0;
+  border-top: 1px solid var(--trait);
+}
+
+.liste-plages li {
+  padding: 4px 0;
+  border-bottom: 1px solid var(--trait);
+}
+
+.liste-plages .lien {
+  font-weight: 600;
+  padding-left: 0;
+}
+
+.pastille {
+  display: inline-block;
+  font-size: 0.75rem;
+  font-weight: 600;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--en-cours);
+  color: var(--accent);
+}
+
+input[type='datetime-local'] {
+  font: inherit;
+  font-weight: 400;
+  padding: 8px 10px;
+  border: 1px solid var(--trait);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--texte);
+  min-height: 44px;
+}
+
 button.danger {
   color: var(--erreur);
   border-color: var(--erreur);
@@ -397,6 +435,7 @@ button.danger {
 }
 
 .graphique .base-dju {
+  fill: none;
   stroke: var(--texte-2);
   stroke-width: 1;
   stroke-dasharray: 4 4;
@@ -412,6 +451,11 @@ button.danger {
   fill: var(--series-1);
   stroke: var(--surface);
   stroke-width: 2;
+}
+
+.graphique .point.creux {
+  fill: var(--surface);
+  stroke: var(--series-1);
 }
 
 .graphique .point.actif {

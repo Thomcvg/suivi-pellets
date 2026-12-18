@@ -46,6 +46,42 @@
         </form>
       </section>
 
+      <section class="carte" aria-labelledby="titre-thermostat">
+        <h2 id="titre-thermostat">Thermostat</h2>
+        <p class="aide">
+          Réglé à 18 °C par défaut. Ajoute seulement les exceptions : absence de plusieurs jours, soirée plus
+          chaude… Retour inconnu ? Mets une date approximative et corrige-la en rentrant.
+        </p>
+        <p class="aide" id="consigne-actuelle"></p>
+        <form id="formulaire-consigne" novalidate>
+          <div class="champs">
+            <label class="champ">
+              <span>Du</span>
+              <input type="datetime-local" id="consigne-debut" required />
+            </label>
+            <label class="champ">
+              <span>Au</span>
+              <input type="datetime-local" id="consigne-fin" required />
+            </label>
+            <div class="champ">
+              <label for="consigne-valeur">Consigne (°C)</label>
+              <div class="compteur">
+                <button type="button" class="bouton-rond" data-delta-consigne="-0.5" aria-label="Un demi-degré de moins">−</button>
+                <input type="number" id="consigne-valeur" min="5" max="25" step="0.5" inputmode="decimal" required />
+                <button type="button" class="bouton-rond" data-delta-consigne="0.5" aria-label="Un demi-degré de plus">+</button>
+              </div>
+            </div>
+          </div>
+          <div class="actions">
+            <button type="submit" class="principal" id="bouton-consigne">Ajouter la plage</button>
+            <button type="button" id="bouton-consigne-annuler" hidden>Annuler</button>
+            <button type="button" id="bouton-consigne-supprimer" class="danger" hidden>Supprimer cette plage</button>
+          </div>
+          <p id="message-consigne" class="message" role="status"></p>
+        </form>
+        <ul class="liste-plages" id="liste-consignes" hidden></ul>
+      </section>
+
       <section class="carte" id="vide">
         <h2>Pour commencer</h2>
         <p>
@@ -83,7 +119,7 @@
 
       <section class="carte" id="bloc-periodes" hidden aria-labelledby="titre-periodes">
         <h2 id="titre-periodes">Remplissages</h2>
-        <p class="aide">Touche une date pour la modifier ou la supprimer. Soleil : heures par jour en moyenne.</p>
+        <p class="aide">Touche une date pour la modifier ou la supprimer. Soleil : heures par jour en moyenne. Thermo. : consigne moyenne du thermostat (°C).</p>
         <div class="defile">
           <table class="tableau">
             <thead>
@@ -94,6 +130,7 @@
                 <th scope="col" class="num">kg/jour</th>
                 <th scope="col" class="num">T moy</th>
                 <th scope="col" class="num">Soleil</th>
+                <th scope="col" class="num">Thermo.</th>
                 <th scope="col" class="num">DJU</th>
                 <th scope="col" class="num">kg/DJU</th>
               </tr>
@@ -153,10 +190,15 @@
             Open-Meteo pour Neuilly-Crimolois. Le jour du remplissage compte dans la période suivante.
           </li>
           <li>
-            <strong>DJU (degrés-jours unifiés)</strong> : pour chaque jour, 18 °C moins la température moyenne,
-            ou 0 s'il fait plus de 18 °C. Leur somme mesure le « froid à compenser » ; le <strong>kg/DJU</strong>
+            <strong>DJU (degrés-jours)</strong> : pour chaque jour, la consigne du thermostat moins la température
+            moyenne extérieure, ou 0 s'il fait plus chaud dehors. À 18 °C, ce sont les DJU officiels ; pendant une
+            plage à 15 °C, chaque jour compte 3 DJU de moins (au prorata des heures pour un jour entamé). Leur somme mesure le « froid à compenser » ; le <strong>kg/DJU</strong>
             rend donc deux périodes comparables quelle que soit la météo. S'il varie, c'est que le logement ou
             la chaudière a changé (réglage, isolation, qualité des pellets…).
+          </li>
+          <li>
+            <strong>Thermostat</strong> : les points creux du nuage sont les périodes où la consigne moyenne
+            s'écarte de 18 °C ; ils sont tenus hors de la droite de tendance, qui ne compare que le froid.
           </li>
           <li>
             <strong>Ensoleillement</strong> : heures de soleil de chaque jour (estimées par Open-Meteo, plutôt

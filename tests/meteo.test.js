@@ -103,3 +103,9 @@ test('une erreur réseau est renvoyée, pas levée', async () => {
   assert.equal(erreurs.length, 2); // archive puis secours
   assert.match(erreurs[0], /429 : Limite atteinte/);
 });
+
+test('une erreur signalée dans le corps (quota) remonte avec sa raison', async () => {
+  const fetchFn = async () => reponse({ error: true, reason: 'Daily API request limit exceeded.' });
+  const { erreurs } = await completerMeteo({}, '2026-12-01', '2026-12-18', '2026-12-18', fetchFn);
+  assert.match(erreurs[0], /Open-Meteo : Daily API request limit exceeded/);
+});

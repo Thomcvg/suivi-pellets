@@ -1,8 +1,8 @@
 # Suivi pellets
 
 Une petite application web pour suivre la consommation de pellets d'une chaudière, à chaque
-remplissage de la cuve, et la mettre en regard de la météo de **Neuilly-Crimolois** :
-température et ensoleillement.
+remplissage de la cuve, et la mettre en regard de la météo de **Neuilly-Crimolois**
+(température et ensoleillement) et du **réglage du thermostat**.
 
 ## Le principe
 
@@ -16,7 +16,8 @@ Pour chaque période entre deux remplissages, l'application calcule :
 |---|---|
 | **kg/jour** | sacs × 15 kg ÷ nombre de jours |
 | **T moy** | moyenne de (min + max) / 2 de chaque jour, d'après [Open-Meteo](https://open-meteo.com/) |
-| **DJU** | somme, jour par jour, de 18 °C − T moyenne (0 s'il fait plus de 18 °C) |
+| **Thermostat** | 18 °C par défaut ; on ne saisit que les plages d'exception (absence à 15 °C, soirée à 20 °C…), à l'heure près |
+| **DJU** | somme, jour par jour, de la consigne du thermostat − T moyenne (0 s'il fait plus chaud dehors) : à 18 °C ce sont les DJU officiels |
 | **kg/DJU** | consommation corrigée de la météo : comparable d'un hiver à l'autre |
 | **Soleil** | heures de soleil par jour en moyenne (et rayonnement solaire en MJ/m², pour le calcul) |
 
@@ -32,7 +33,8 @@ Elle affiche aussi :
 - une **chronologie** : consommation par période, température et ensoleillement du jour, sur le
   même axe du temps ;
 - un **nuage de points** kg/jour selon la température, avec sa droite de tendance (« chaque degré
-  de moins coûte X kg/jour ») ;
+  de moins coûte X kg/jour ») ; les périodes où le thermostat s'écarte de 18 °C y sont des points
+  creux, tenus hors de la tendance ;
 - un **bilan par saison de chauffe** (1er juillet → 30 juin).
 
 ## Vie privée

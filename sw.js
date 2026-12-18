@@ -1,5 +1,5 @@
 // Service worker : l'application s'ouvre hors ligne. La météo, elle, passe toujours par le réseau.
-const CACHE = 'suivi-pellets-v3';
+const CACHE = 'suivi-pellets-v4';
 const FICHIERS = [
   './',
   'index.html',

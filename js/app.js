@@ -1,24 +1,29 @@
 import {
+  CONSIGNE_DEFAUT,
   POIDS_SAC_KG,
   bilanSaisons,
   calculerPeriodes,
   effetSoleil,
+  estDateHeureValide,
   estDateValide,
   estimationEnCours,
   jourLocal,
   kgParDjuMoyen,
   kgParJourMoyen,
+  plagesSeChevauchent,
   pointsNuage,
   regressionLineaire,
   saisonDe,
 } from './calc.js';
 import { completerMeteo } from './meteo.js';
 import { dessinerChronologie, dessinerNuage, esc } from './charts.js';
-import { fmt, fmtDate, fmtDateCourte } from './format.js';
+import { fmt, fmtDate, fmtDateCourte, fmtDateHeure } from './format.js';
 
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 const SACS_PAR_DEFAUT = 6;
+const CONSIGNE_ABSENCE_PAR_DEFAUT = 15;
 const CLE_REMPLISSAGES = 'suivi-pellets:remplissages';
+const CLE_CONSIGNES = 'suivi-pellets:consignes';
 const CLE_METEO = 'suivi-pellets:meteo';
 
 const $ = (id) => document.getElementById(id);
@@ -41,13 +46,19 @@ function ecrire(cle, valeur) {
 const etat = {
   remplissages: lire(CLE_REMPLISSAGES, []),
   meteo: lire(CLE_METEO, {}),
+  consignes: lire(CLE_CONSIGNES, []), // plages où le thermostat n'est pas à CONSIGNE_DEFAUT
   enEdition: null, // id du remplissage modifié
+  consigneEnEdition: null, // id de la plage modifiée
   meteoEnCours: false,
   erreurMeteo: null,
 };
 
 function sauverRemplissages() {
   ecrire(CLE_REMPLISSAGES, etat.remplissages);
+}
+
+function sauverConsignes() {
+  ecrire(CLE_CONSIGNES, etat.consignes);
 }
 
 function nouvelId() {
@@ -65,6 +76,18 @@ export function verifierSaisie(remplissages, { date, sacs, id }, aujourdhui) {
   if (Math.round(sacs * 2) !== sacs * 2) return 'Le nombre de sacs se compte par demi-sac.';
   const doublon = remplissages.find((r) => r.date === date && r.id !== id);
   if (doublon) return `Il y a déjà un remplissage le ${fmtDate(date)} : modifie-le plutôt.`;
+  return null;
+}
+
+/** Plage de consigne : renvoie un message d'erreur, ou null si elle est valable. */
+export function verifierPlage(consignes, { id, debut, fin, consigne }) {
+  if (!estDateHeureValide(debut)) return 'Indique le début (date et heure).';
+  if (!estDateHeureValide(fin)) return 'Indique la fin (date et heure).';
+  if (fin <= debut) return 'La fin doit venir après le début.';
+  if (!Number.isFinite(consigne) || consigne < 5 || consigne > 25) return 'La consigne doit être entre 5 et 25 °C.';
+  if (consigne === CONSIGNE_DEFAUT) return `${CONSIGNE_DEFAUT} °C, c'est déjà la consigne habituelle : pas besoin de plage.`;
+  const autre = consignes.find((c) => c.id !== id && plagesSeChevauchent(c, { debut, fin }));
+  if (autre) return `Cette plage chevauche celle du ${fmtDateHeure(autre.debut)} au ${fmtDateHeure(autre.fin)}.`;
   return null;
 }
 
@@ -153,6 +176,95 @@ function enregistrer(ev) {
   actualiserMeteo();
 }
 
+// --- Thermostat -------------------------------------------------------------
+
+function afficherMessageConsigne(texte, type = '') {
+  const m = $('message-consigne');
+  m.textContent = texte;
+  m.className = `message ${type}`;
+}
+
+function maintenantArrondi() {
+  return `${jourLocal()}T${String(new Date().getHours()).padStart(2, '0')}:00`;
+}
+
+function reinitialiserConsigne() {
+  etat.consigneEnEdition = null;
+  $('bouton-consigne').textContent = 'Ajouter la plage';
+  $('bouton-consigne-annuler').hidden = true;
+  $('bouton-consigne-supprimer').hidden = true;
+  $('consigne-debut').value = maintenantArrondi();
+  $('consigne-fin').value = '';
+  $('consigne-valeur').value = CONSIGNE_ABSENCE_PAR_DEFAUT;
+}
+
+function commencerEditionConsigne(id) {
+  const c = etat.consignes.find((x) => x.id === id);
+  if (!c) return;
+  etat.consigneEnEdition = id;
+  $('bouton-consigne').textContent = 'Mettre à jour';
+  $('bouton-consigne-annuler').hidden = false;
+  $('bouton-consigne-supprimer').hidden = false;
+  $('consigne-debut').value = c.debut;
+  $('consigne-fin').value = c.fin;
+  $('consigne-valeur').value = c.consigne;
+  afficherMessageConsigne('');
+  $('titre-thermostat').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function enregistrerConsigne(ev) {
+  ev.preventDefault();
+  const plage = {
+    id: etat.consigneEnEdition,
+    debut: $('consigne-debut').value,
+    fin: $('consigne-fin').value,
+    consigne: Number(String($('consigne-valeur').value).replace(',', '.')),
+  };
+  const erreur = verifierPlage(etat.consignes, plage);
+  if (erreur) {
+    afficherMessageConsigne(erreur, 'erreur');
+    return;
+  }
+  if (etat.consigneEnEdition) {
+    etat.consignes = etat.consignes.map((c) => (c.id === plage.id ? plage : c));
+    afficherMessageConsigne('Plage mise à jour.', 'succes');
+  } else {
+    etat.consignes.push({ ...plage, id: nouvelId() });
+    afficherMessageConsigne(`Thermostat à ${fmt(plage.consigne, 1)} °C du ${fmtDateHeure(plage.debut)} au ${fmtDateHeure(plage.fin)}.`, 'succes');
+  }
+  sauverConsignes();
+  reinitialiserConsigne();
+  rendre();
+}
+
+function supprimerConsigne() {
+  const c = etat.consignes.find((x) => x.id === etat.consigneEnEdition);
+  if (!c || !confirm(`Supprimer la plage à ${fmt(c.consigne, 1)} °C du ${fmtDateHeure(c.debut)} au ${fmtDateHeure(c.fin)} ?`)) return;
+  etat.consignes = etat.consignes.filter((x) => x.id !== c.id);
+  sauverConsignes();
+  reinitialiserConsigne();
+  afficherMessageConsigne('Plage supprimée.', 'succes');
+  rendre();
+}
+
+function rendreConsignes() {
+  const maintenant = `${jourLocal()}T${String(new Date().getHours()).padStart(2, '0')}:${String(new Date().getMinutes()).padStart(2, '0')}`;
+  const active = etat.consignes.find((c) => c.debut <= maintenant && maintenant < c.fin);
+  $('consigne-actuelle').innerHTML = active
+    ? `En ce moment : <strong>${fmt(active.consigne, 1)} °C</strong> jusqu'au ${fmtDateHeure(active.fin)}.`
+    : `En ce moment : <strong>${CONSIGNE_DEFAUT} °C</strong>, la consigne habituelle.`;
+  const triees = [...etat.consignes].sort((a, b) => b.debut.localeCompare(a.debut));
+  $('liste-consignes').innerHTML = triees
+    .map(
+      (c) =>
+        `<li><button type="button" class="lien" data-consigne="${esc(c.id)}">${fmt(c.consigne, 1)} °C</button> <span class="discret">du ${fmtDateHeure(c.debut)} au ${fmtDateHeure(c.fin)}</span>${
+          c === active ? ' <span class="pastille">en cours</span>' : ''
+        }</li>`,
+    )
+    .join('');
+  $('liste-consignes').hidden = !triees.length;
+}
+
 // --- Météo ----------------------------------------------------------------
 
 async function actualiserMeteo({ manuel = false } = {}) {
@@ -207,7 +319,7 @@ function pluriel(n, mot) {
 }
 
 function rendreEnCours(periodes, aujourdhui) {
-  const est = estimationEnCours(periodes, etat.meteo, aujourdhui);
+  const est = estimationEnCours(periodes, etat.meteo, aujourdhui, etat.consignes);
   const bloc = $('en-cours');
   if (!est || periodes.length < 2) {
     bloc.hidden = !est;
@@ -228,6 +340,7 @@ function rendreEnCours(periodes, aujourdhui) {
   const details = [`${pluriel(est.jours, 'jour')} depuis le ${fmtDate(est.depuis)}`];
   if (est.tMoy !== null) details.push(`${fmt(est.tMoy, 1)} °C en moyenne`);
   if (est.soleil !== null) details.push(`${fmt(est.soleil, 1)} h de soleil par jour`);
+  if (est.consigne !== null && Math.abs(est.consigne - CONSIGNE_DEFAUT) >= 0.05) details.push(`thermostat à ${fmt(est.consigne, 1)} °C en moyenne`);
   if (est.dju !== null) details.push(`${fmt(est.dju)} DJU`);
   html += `<p class="aide">${details.join(' · ')}</p>`;
   if (est.methode === 'soleil') html += '<p class="aide">Estimation : ton modèle froid + soleil, appliqué à la météo jusqu\u2019à hier.</p>';
@@ -270,12 +383,16 @@ function rendreTableau(periodes) {
   const lignes = [...periodes].reverse().map((p) => {
     const date = `<td><button type="button" class="lien" data-modifier="${esc(p.id)}" aria-label="Modifier le remplissage du ${fmtDate(p.date)}">${fmtDateCourte(p.date)}</button></td>`;
     if (p.depart) {
-      return `<tr>${date}<td class="num">${fmt(p.sacs, 1)}</td><td colspan="6" class="discret">point de départ</td></tr>`;
+      return `<tr>${date}<td class="num">${fmt(p.sacs, 1)}</td><td colspan="7" class="discret">point de départ</td></tr>`;
     }
     return `<tr>${date}<td class="num">${fmt(p.sacs, 1)}</td><td class="num">${p.jours}</td>${celluleNum(p.kgParJour, 1)}${celluleNum(
       p.tMoy,
       1,
-    )}${celluleNum(p.soleil, 1)}${celluleNum(p.dju, 0, p.partiel)}${celluleNum(p.kgParDju, 2)}</tr>`;
+    )}${celluleNum(p.soleil, 1)}<td class="num${p.consigneModifiee ? '' : ' discret'}">${fmt(p.consigne, 1)}</td>${celluleNum(
+      p.dju,
+      0,
+      p.partiel,
+    )}${celluleNum(p.kgParDju, 2)}</tr>`;
   });
   $('corps-periodes').innerHTML = lignes.join('');
 }
@@ -297,12 +414,15 @@ function rendreSaisons(periodes) {
 function rendreGraphiques(periodes, aujourdhui) {
   const conso = periodes.filter((p) => !p.depart);
   $('bloc-chrono').hidden = !conso.length;
-  if (conso.length) dessinerChronologie($('chrono'), { periodes, meteo: etat.meteo, aujourdhui });
+  if (conso.length) dessinerChronologie($('chrono'), { periodes, meteo: etat.meteo, aujourdhui, consignes: etat.consignes });
 
   const points = pointsNuage(periodes);
   $('bloc-nuage').hidden = !conso.length;
   if (!conso.length) return;
-  const reg = regressionLineaire(points.map(({ x, y }) => ({ x, y })));
+  // La tendance ne retient que les périodes à consigne habituelle : une semaine d'absence
+  // à 15 °C consomme moins sans qu'il fasse plus doux.
+  const habituels = points.filter((p) => !p.consigneModifiee);
+  const reg = regressionLineaire(habituels.map(({ x, y }) => ({ x, y })));
   dessinerNuage($('nuage'), { points, regression: reg });
   const legende = $('legende-nuage');
   if (!points.length) {
@@ -316,6 +436,10 @@ function rendreGraphiques(periodes, aujourdhui) {
         ? `chaque degré de moins coûte environ <strong>${fmt(parDegre, 2)} kg/jour</strong> de plus`
         : 'la consommation ne suit pas (encore) la température';
     legende.innerHTML = `Tendance (pointillés) : ${sens}. Fiabilité de la droite : r² = ${fmt(reg.r2, 2)} sur ${reg.n} périodes (1 = parfait).`;
+  }
+  const modifiees = points.length - habituels.length;
+  if (modifiees) {
+    legende.innerHTML += ` Points creux : ${pluriel(modifiees, 'période')} avec le thermostat réglé autrement qu'à ${CONSIGNE_DEFAUT} °C, hors tendance.`;
   }
 }
 
@@ -340,8 +464,9 @@ function rendreSoleil(periodes) {
 
 function rendre() {
   const aujourdhui = jourLocal();
-  const periodes = calculerPeriodes(etat.remplissages, etat.meteo);
+  const periodes = calculerPeriodes(etat.remplissages, etat.meteo, etat.consignes);
   $('vide').hidden = periodes.length > 0;
+  rendreConsignes();
   rendreEnCours(periodes, aujourdhui);
   rendreTuiles(periodes, aujourdhui);
   rendreTableau(periodes);
@@ -370,23 +495,27 @@ function exporterJson() {
     version: 1,
     exporteLe: new Date().toISOString(),
     remplissages: [...etat.remplissages].sort((a, b) => a.date.localeCompare(b.date)),
+    consignes: [...etat.consignes].sort((a, b) => a.debut.localeCompare(b.debut)),
   };
   telecharger(`suivi-pellets-${jourLocal()}.json`, JSON.stringify(donnees, null, 2), 'application/json');
 }
 
 function exporterCsv() {
-  const periodes = calculerPeriodes(etat.remplissages, etat.meteo);
+  const periodes = calculerPeriodes(etat.remplissages, etat.meteo, etat.consignes);
   const num = (v, d) => (v === null || v === undefined ? '' : v.toFixed(d).replace('.', ','));
-  const lignes = [['date', 'sacs', 'kg', 'debut_periode', 'jours', 'kg_par_jour', 't_moy_C', 'soleil_h_par_jour', 'rayonnement_MJ_m2_par_jour', 'dju', 'kg_par_dju'].join(';')];
+  const lignes = [['date', 'sacs', 'kg', 'debut_periode', 'jours', 'kg_par_jour', 't_moy_C', 'soleil_h_par_jour', 'rayonnement_MJ_m2_par_jour', 'consigne_moy_C', 'dju', 'kg_par_dju'].join(';')];
   for (const p of periodes) {
     lignes.push(
-      [p.date, num(p.sacs, 1), num(p.sacs * POIDS_SAC_KG, 1), p.debut ?? '', p.jours ?? '', num(p.kgParJour ?? null, 2), num(p.tMoy ?? null, 1), num(p.soleil ?? null, 1), num(p.rayonnement ?? null, 2), num(p.dju ?? null, 1), num(p.kgParDju ?? null, 3)].join(';'),
+      [p.date, num(p.sacs, 1), num(p.sacs * POIDS_SAC_KG, 1), p.debut ?? '', p.jours ?? '', num(p.kgParJour ?? null, 2), num(p.tMoy ?? null, 1), num(p.soleil ?? null, 1), num(p.rayonnement ?? null, 2), num(p.consigne ?? null, 1), num(p.dju ?? null, 1), num(p.kgParDju ?? null, 3)].join(';'),
     );
   }
   telecharger(`suivi-pellets-${jourLocal()}.csv`, `\ufeff${lignes.join('\r\n')}\r\n`, 'text/csv;charset=utf-8');
 }
 
-/** Lit une sauvegarde ; lève une erreur lisible si le fichier ne convient pas. */
+/**
+ * Lit une sauvegarde ; lève une erreur lisible si le fichier ne convient pas.
+ * `consignes` vaut null pour une sauvegarde d'avant le thermostat (rien à restaurer).
+ */
 export function lireSauvegarde(texte) {
   let json;
   try {
@@ -406,20 +535,42 @@ export function lireSauvegarde(texte) {
     if (existant) existant.sacs += sacs;
     else parDate.set(r.date, { id: typeof r.id === 'string' && r.id ? r.id : nouvelId(), date: r.date, sacs });
   }
-  return [...parDate.values()];
+  let consignes = null;
+  if (!Array.isArray(json) && json?.consignes !== undefined) {
+    if (!Array.isArray(json.consignes)) throw new Error('Les plages du thermostat de cette sauvegarde sont illisibles.');
+    consignes = [];
+    for (const c of json.consignes) {
+      const plage = {
+        id: typeof c?.id === 'string' && c.id ? c.id : nouvelId(),
+        debut: c?.debut,
+        fin: c?.fin,
+        consigne: Number(c?.consigne),
+      };
+      if (verifierPlage(consignes, plage)) throw new Error(`Plage de thermostat invalide dans la sauvegarde : ${JSON.stringify(c)}`);
+      consignes.push(plage);
+    }
+  }
+  return { remplissages: [...parDate.values()], consignes };
 }
 
 async function importer(fichier) {
   try {
-    const liste = lireSauvegarde(await fichier.text());
+    const { remplissages: liste, consignes } = lireSauvegarde(await fichier.text());
     const ok = confirm(
-      `Remplacer tes ${etat.remplissages.length} remplissage(s) actuels par les ${liste.length} de la sauvegarde ?`,
+      `Remplacer tes ${etat.remplissages.length} remplissage(s) actuels par les ${liste.length} de la sauvegarde${
+        consignes ? `, et tes plages de thermostat par ses ${consignes.length}` : ''
+      } ?`,
     );
     if (!ok) return;
     etat.remplissages = liste;
     sauverRemplissages();
+    if (consignes) {
+      etat.consignes = consignes;
+      sauverConsignes();
+      reinitialiserConsigne();
+    }
     reinitialiserFormulaire();
-    afficherMessage(`${liste.length} remplissage(s) restauré(s).`, 'succes');
+    afficherMessage(`${liste.length} remplissage(s)${consignes ? ` et ${consignes.length} plage(s) de thermostat` : ''} restauré(s).`, 'succes');
     rendre();
     actualiserMeteo();
   } catch (e) {
@@ -452,6 +603,32 @@ function demarrer() {
     if (b?.dataset.modifier) commencerEdition(b.dataset.modifier);
   });
   $('bouton-supprimer').addEventListener('click', () => supprimer(etat.enEdition));
+
+  reinitialiserConsigne();
+  $('formulaire-consigne').addEventListener('submit', enregistrerConsigne);
+  $('bouton-consigne-annuler').addEventListener('click', () => {
+    reinitialiserConsigne();
+    afficherMessageConsigne('');
+  });
+  $('bouton-consigne-supprimer').addEventListener('click', supprimerConsigne);
+  document.querySelectorAll('[data-delta-consigne]').forEach((b) =>
+    b.addEventListener('click', () => {
+      const v = Number($('consigne-valeur').value) || CONSIGNE_ABSENCE_PAR_DEFAUT;
+      $('consigne-valeur').value = Math.min(25, Math.max(5, v + Number(b.dataset.deltaConsigne)));
+    }),
+  );
+  $('consigne-debut').addEventListener('change', () => {
+    // Fin proposée le lendemain à la même heure, si rien n'est encore saisi.
+    const d = $('consigne-debut').value;
+    if (!$('consigne-fin').value && estDateHeureValide(d)) {
+      const lendemain = new Date(Date.parse(`${d.slice(0, 10)}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+      $('consigne-fin').value = `${lendemain}${d.slice(10)}`;
+    }
+  });
+  $('liste-consignes').addEventListener('click', (ev) => {
+    const b = ev.target.closest('button');
+    if (b?.dataset.consigne) commencerEditionConsigne(b.dataset.consigne);
+  });
   $('bouton-meteo').addEventListener('click', () => actualiserMeteo({ manuel: true }));
   $('bouton-export-json').addEventListener('click', exporterJson);
   $('bouton-export-csv').addEventListener('click', exporterCsv);

@@ -4,6 +4,7 @@ import {
   ajouterJours,
   bilanSaisons,
   calculerPeriodes,
+  consigneDuJour,
   djuJour,
   effetSoleil,
   estDateValide,
@@ -12,6 +13,7 @@ import {
   kgParDjuMoyen,
   listeJours,
   normaliserRemplissages,
+  plagesSeChevauchent,
   pointsNuage,
   regressionLineaire,
   regressionMultiple,
@@ -272,3 +274,59 @@ function meteoDe(periodes) {
   });
   return meteo;
 }
+
+test('consigne du jour : 18 °C par défaut, plages au prorata des heures', () => {
+  const plages = [{ debut: '2026-12-20T18:00', fin: '2026-12-23T06:00', consigne: 15 }];
+  assert.equal(consigneDuJour([], '2026-12-21'), 18);
+  assert.equal(consigneDuJour(plages, '2026-12-19'), 18);
+  assert.equal(consigneDuJour(plages, '2026-12-20'), (18 * 18 + 6 * 15) / 24); // à partir de 18 h
+  assert.equal(consigneDuJour(plages, '2026-12-21'), 15);
+  assert.equal(consigneDuJour(plages, '2026-12-23'), (6 * 15 + 18 * 18) / 24); // jusqu'à 6 h
+  assert.equal(consigneDuJour(plages, '2026-12-24'), 18);
+});
+
+test('plages : chevauchement détecté, plages bout à bout acceptées', () => {
+  const a = { debut: '2026-12-20T18:00', fin: '2026-12-23T06:00' };
+  assert.ok(plagesSeChevauchent(a, { debut: '2026-12-22T00:00', fin: '2026-12-24T00:00' }));
+  assert.ok(plagesSeChevauchent(a, { debut: '2026-12-21T00:00', fin: '2026-12-21T12:00' }));
+  assert.ok(!plagesSeChevauchent(a, { debut: '2026-12-23T06:00', fin: '2026-12-24T00:00' }));
+});
+
+test('les DJU se calculent à la consigne réglée', () => {
+  const meteo = meteoConstante('2026-12-01', '2026-12-11', 2, 6); // 4 °C → 14 DJU/jour à 18 °C
+  const absence = [{ debut: '2026-12-05T00:00', fin: '2026-12-08T00:00', consigne: 14 }]; // 3 jours à 10 DJU
+  const s = statsMeteo(meteo, '2026-12-01', '2026-12-11', absence);
+  assert.equal(s.dju, 7 * 14 + 3 * 10);
+  assert.ok(Math.abs(s.consigne - (7 * 18 + 3 * 14) / 10) < 1e-12);
+  // une consigne sous la température extérieure ne donne pas de DJU négatifs
+  assert.equal(statsMeteo(meteo, '2026-12-05', '2026-12-06', [{ debut: '2026-12-05T00:00', fin: '2026-12-06T00:00', consigne: 3 }]).dju, 0);
+
+  const p = calculerPeriodes(
+    [
+      { id: 'a', date: '2026-12-01', sacs: 1 },
+      { id: 'b', date: '2026-12-11', sacs: 8 },
+    ],
+    meteo,
+    absence,
+  );
+  assert.equal(p[1].dju, 128);
+  assert.equal(p[1].kgParDju, 120 / 128);
+  assert.equal(p[1].consigneModifiee, true);
+  assert.equal(calculerPeriodes([{ id: 'a', date: '2026-12-01', sacs: 1 }, { id: 'b', date: '2026-12-11', sacs: 8 }], meteo)[1].consigneModifiee, false);
+});
+
+test('estimation en cours : une absence en cours réduit l\u2019estimation', () => {
+  const meteo = meteoConstante('2026-11-01', '2026-12-10', 0, 8); // 14 DJU/jour à 18 °C
+  const p = calculerPeriodes(
+    [
+      { id: 'a', date: '2026-11-01', sacs: 1 },
+      { id: 'b', date: '2026-11-11', sacs: 7 }, // 0,75 kg/DJU
+    ],
+    meteo,
+  );
+  const normal = estimationEnCours(p, meteo, '2026-11-15');
+  const absent = estimationEnCours(p, meteo, '2026-11-15', [{ debut: '2026-11-11T00:00', fin: '2026-11-20T00:00', consigne: 12 }]);
+  assert.equal(normal.kg, 42); // 56 DJU
+  assert.equal(absent.kg, 0.75 * 4 * 8); // 4 jours à (12 − 4) DJU
+  assert.equal(absent.consigne, 12);
+});

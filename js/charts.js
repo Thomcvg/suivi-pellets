@@ -1,7 +1,7 @@
 // Graphiques en SVG, sans bibliothèque. Les couleurs viennent des classes CSS
 // (variables --series-*), ce qui gère le mode sombre en un seul endroit.
 
-import { ajouterJours, joursEntre, tMoyJour, BASE_DJU } from './calc.js';
+import { ajouterJours, joursEntre, tMoyJour, consigneDuJour, CONSIGNE_DEFAUT } from './calc.js';
 import { fmt, fmtDate, fmtDateCourte } from './format.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -98,10 +98,10 @@ const NOMS_MOIS = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'a
  * Chronologie : trois panneaux superposés, même axe du temps, chacun son axe vertical
  * (pas de double axe sur un même tracé).
  * - kg/jour de chaque période (barre aussi large que la période) ;
- * - température moyenne de chaque jour, avec la base des DJU ;
+ * - température moyenne de chaque jour, avec la consigne du thermostat (base des DJU) ;
  * - heures de soleil de chaque jour.
  */
-export function dessinerChronologie(conteneur, { periodes, meteo, aujourdhui }) {
+export function dessinerChronologie(conteneur, { periodes, meteo, aujourdhui, consignes = [] }) {
   conteneur.querySelector('svg')?.remove();
   const conso = periodes.filter((p) => !p.depart);
   if (!periodes.length) return;
@@ -167,16 +167,28 @@ export function dessinerChronologie(conteneur, { periodes, meteo, aujourdhui }) 
   for (let j = debut; j < fin; j = ajouterJours(j, 1)) {
     if (meteo[j]) temps.push(tMoyJour(meteo[j]));
   }
+  const consigneJour = new Map();
+  for (let j = debut; j < fin; j = ajouterJours(j, 1)) consigneJour.set(j, consigneDuJour(consignes, j));
   const tMin = Math.min(0, ...temps);
-  const tMax = Math.max(BASE_DJU + 2, ...temps);
-  const ticks2 = graduations(tMin, tMax, 4);
+  const tMax = Math.max(...consigneJour.values(), CONSIGNE_DEFAUT) + 2;
+  const tMaxAxe = Math.max(tMax, ...temps);
+  const ticks2 = graduations(tMin, tMaxAxe, 4);
   const y2 = echelle(ticks2[0], ticks2[ticks2.length - 1], p2.haut + p2.h, p2.haut);
   html += `<text class="titre-panneau" x="${marge.g}" y="${p2.haut - 10}">Température moyenne du jour (°C)</text>`;
   for (const t of ticks2) {
     html += `<line class="grille${t === 0 ? ' zero' : ''}" x1="${marge.g}" x2="${L - marge.d}" y1="${y2(t)}" y2="${y2(t)}"/>`;
     html += `<text class="axe" x="${marge.g - 6}" y="${y2(t) + 4}" text-anchor="end">${fmt(t, 1)}</text>`;
   }
-  html += `<line class="base-dju" x1="${marge.g}" x2="${L - marge.d}" y1="${y2(BASE_DJU)}" y2="${y2(BASE_DJU)}"/>`;
+  // Consigne du thermostat, en escalier jour par jour : l'écart avec la courbe, ce sont les DJU.
+  let escalier = '';
+  let precedente = null;
+  for (const [j, c] of consigneJour) {
+    const yc = y2(c).toFixed(1);
+    escalier += precedente === null ? `M${xJour(j).toFixed(1)},${yc}` : c !== precedente ? `V${yc}` : '';
+    escalier += `H${xJour(ajouterJours(j, 1)).toFixed(1)}`;
+    precedente = c;
+  }
+  if (escalier) html += `<path class="base-dju" d="${escalier}"/>`;
   const demiJour = largeurUtile / totalJours / 2;
   let d = '';
   let enTrait = false;
@@ -191,7 +203,8 @@ export function dessinerChronologie(conteneur, { periodes, meteo, aujourdhui }) 
   }
   if (d) html += `<path class="courbe-temp" d="${d}"/>`;
   else html += `<text class="axe" x="${marge.g + largeurUtile / 2}" y="${p2.haut + p2.h / 2}" text-anchor="middle">Pas encore de données météo</text>`;
-  html += `<text class="axe etiquette" x="${L - marge.d}" y="${y2(BASE_DJU) - 5}" text-anchor="end">${BASE_DJU} °C, base des DJU</text>`;
+  const consigneFin = precedente ?? CONSIGNE_DEFAUT;
+  html += `<text class="axe etiquette" x="${L - marge.d}" y="${y2(Math.max(consigneFin, CONSIGNE_DEFAUT)) - 5}" text-anchor="end">consigne du thermostat</text>`;
 
   // Panneau 3 : heures de soleil du jour (aire, plus lisible que des barres d'un pixel)
   let maxSoleil = 0;
@@ -254,9 +267,12 @@ export function dessinerChronologie(conteneur, { periodes, meteo, aujourdhui }) 
       ? `<div>${fmt(tMoyJour(m), 1)} °C en moyenne <span class="discret">(min ${fmt(m.tmin, 1)}, max ${fmt(m.tmax, 1)})</span></div>`
       : '<div class="discret">pas de météo pour ce jour</div>';
     if (typeof m?.soleil === 'number') h += `<div>${fmt(m.soleil, 1)} h de soleil</div>`;
+    const cj = consigneJour.get(jour);
+    if (cj !== undefined && Math.abs(cj - CONSIGNE_DEFAUT) >= 0.05) h += `<div>Thermostat : ${fmt(cj, 1)} °C en moyenne ce jour</div>`;
     if (periode) {
       h += `<div class="sep">Du ${fmtDateCourte(periode.debut)} au ${fmtDateCourte(periode.date)} : <strong>${fmt(periode.kgParJour, 1)} kg/jour</strong>`;
       if (periode.soleil !== null) h += `<br><span class="discret">${fmt(periode.tMoy, 1)} °C et ${fmt(periode.soleil, 1)} h de soleil par jour en moyenne</span>`;
+      if (periode.consigneModifiee) h += `<br><span class="discret">thermostat à ${fmt(periode.consigne, 1)} °C en moyenne</span>`;
       h += '</div>';
     } else if (jour >= dernier) {
       h += '<div class="sep discret">Période en cours</div>';
@@ -317,7 +333,7 @@ export function dessinerNuage(conteneur, { points, regression }) {
     if (v > u) html += `<line class="tendance" x1="${x(u)}" y1="${y(f(u))}" x2="${x(v)}" y2="${y(f(v))}"/>`;
   }
   points.forEach((p, i) => {
-    html += `<circle class="point" data-i="${i}" cx="${x(p.x)}" cy="${y(p.y)}" r="5"/>`;
+    html += `<circle class="point${p.consigneModifiee ? ' creux' : ''}" data-i="${i}" cx="${x(p.x)}" cy="${y(p.y)}" r="5"/>`;
   });
   html += `<rect class="zone-survol" x="${m.g}" y="${m.h}" width="${L - m.g - m.d}" height="${H - m.h - m.b}"/>`;
   svg.innerHTML = html;
@@ -347,6 +363,7 @@ export function dessinerNuage(conteneur, { points, regression }) {
       `<strong>Du ${fmtDateCourte(periode.debut)} au ${fmtDateCourte(periode.date)}</strong>` +
         `<div>${fmt(periode.kgParJour, 1)} kg/jour à ${fmt(periode.tMoy, 1)} °C</div>` +
         (periode.soleil !== null ? `<div>${fmt(periode.soleil, 1)} h de soleil par jour</div>` : '') +
+        (periode.consigneModifiee ? `<div>thermostat à ${fmt(periode.consigne, 1)} °C en moyenne (hors tendance)</div>` : '') +
         `<div class="discret">${fmt(periode.sacs)} sac${periode.sacs > 1 ? 's' : ''} en ${periode.jours} jours</div>`,
       (x(points[meilleur].x) / L) * r.width + r.left - cr.left,
       (y(points[meilleur].y) / H) * r.height + r.top - cr.top,

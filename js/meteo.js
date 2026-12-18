@@ -67,7 +67,10 @@ async function appeler(fetchFn, url, params) {
     }
     throw new Error(`Open-Meteo a répondu ${rep.status}${raison ? ` : ${raison}` : ''}`);
   }
-  return lireJournalier(await rep.json());
+  const json = await rep.json();
+  // Open-Meteo peut signaler une erreur (quota dépassé…) avec un code HTTP de succès.
+  if (json?.error) throw new Error(`Open-Meteo : ${json.reason ?? 'erreur inconnue'}`);
+  return lireJournalier(json);
 }
 
 /**
