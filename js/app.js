@@ -15,7 +15,8 @@ import { completerMeteo } from './meteo.js';
 import { dessinerChronologie, dessinerNuage, esc } from './charts.js';
 import { fmt, fmtDate, fmtDateCourte } from './format.js';
 
-const VERSION = '1.0.0';
+const VERSION = '1.0.1';
+const SACS_PAR_DEFAUT = 6;
 const CLE_REMPLISSAGES = 'suivi-pellets:remplissages';
 const CLE_METEO = 'suivi-pellets:meteo';
 
@@ -86,8 +87,7 @@ function reinitialiserFormulaire() {
   $('bouton-annuler').hidden = true;
   $('bouton-supprimer').hidden = true;
   $('date').value = jourLocal();
-  const dernier = [...etat.remplissages].sort((a, b) => b.date.localeCompare(a.date))[0];
-  $('sacs').value = dernier ? dernier.sacs : '';
+  $('sacs').value = SACS_PAR_DEFAUT;
   majAideKg();
 }
 
